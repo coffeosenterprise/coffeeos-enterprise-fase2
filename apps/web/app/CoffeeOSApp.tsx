@@ -136,6 +136,42 @@ interface RecentSale extends Receipt {
   grossMargin: string;
 }
 
+interface OrderItemModifier {
+  id: string;
+  name: string;
+  priceDelta: string | number;
+  modifierOptionId: string;
+}
+
+interface OrderItem {
+  id: string;
+  productId: string;
+  productName: string;
+  unitPrice: string | number;
+  quantity: number;
+  subtotal: string | number;
+  notes?: string;
+  modifiers: OrderItemModifier[];
+}
+
+interface Order {
+  id: string;
+  folio: number;
+  branchId: string;
+  terminalId?: string;
+  tableName: string;
+  customerName?: string;
+  notes?: string;
+  status: 'open' | 'printed' | 'closed' | 'cancelled';
+  subtotal: string | number;
+  total: string | number;
+  createdAt: string;
+  updatedAt: string;
+  printedAt?: string;
+  closedAt?: string;
+  items: OrderItem[];
+}
+
 interface TicketSettings {
   businessName: string;
   rfc: string;
@@ -572,6 +608,17 @@ export default function CoffeeOSApp() {
   const [quickRestockCost, setQuickRestockCost] = useState('');
   const [setupTab, setSetupTab] = useState<'ticket' | 'branches' | 'appearance' | 'ingredients'>('ticket');
 
+  // ── COMANDAS Y MESAS (Fase 2) ─────────────────────────────
+  const [posMode, setPosMode] = useState<'counter' | 'tables'>('counter');
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [activeOrder, setActiveOrder] = useState<Order | null>(null);
+  const [showNewOrderModal, setShowNewOrderModal] = useState(false);
+  const [newOrderTableName, setNewOrderTableName] = useState('');
+  const [newOrderCustomerName, setNewOrderCustomerName] = useState('');
+  const [newOrderNotes, setNewOrderNotes] = useState('');
+  const [preTicketOrder, setPreTicketOrder] = useState<Order | null>(null);
+  const [orderToCharge, setOrderToCharge] = useState<Order | null>(null);
+
   useEffect(() => {
     try {
       const savedTheme = localStorage.getItem('coffeeos_theme') as 'espresso' | 'sage' | 'obsidian' | 'emerald';
@@ -802,6 +849,23 @@ export default function CoffeeOSApp() {
       await apiRequest<ReportsOverview>(`/reports/overview?${params.toString()}`),
     );
   }, [apiRequest, branchId, can, reportFrom, reportTo, session]);
+
+  // ── COMANDAS: cargar y polling ───────────────────────────
+  const loadOrders = useCallback(async () => {
+    if (!branchId || !session) {
+      setOrders([]);
+      return;
+    }
+    const result = await apiRequest<Order[]>(`/sales/orders?branchId=${branchId}&status=open,printed`);
+    setOrders(result);
+  }, [apiRequest, branchId, session]);
+
+  useEffect(() => {
+    if (!branchId || !session) return;
+    void loadOrders();
+    const interval = window.setInterval(() => { void loadOrders(); }, 10000);
+    return () => window.clearInterval(interval);
+  }, [branchId, session, loadOrders]);
 
   function exportReportCsv() {
     if (!reports) return;
@@ -1788,10 +1852,13 @@ export default function CoffeeOSApp() {
     setSelectedProduct(null);
   }
 
-  const cartTotal = cart.reduce((sum, line) => {
-    const extras = line.options.reduce((optionSum, option) => optionSum + Number(option.priceDelta), 0);
-    return sum + (Number(line.product.price) + extras) * line.quantity;
-  }, 0);
+  const cartTotal = orderToCharge
+    ? Number(orderToCharge.total)
+    : cart.reduce((sum, line) => {
+        const extras = line.options.reduce((optionSum, option) => optionSum + Number(option.priceDelta), 0);
+        return sum + (Number(line.product.price) + extras) * line.quantity;
+      }, 0);
+
 
   function beginPayment() {
     if (!cashSession) {
@@ -1811,21 +1878,38 @@ export default function CoffeeOSApp() {
       return;
     }
     void run(async () => {
-      const sale = await apiRequest<Receipt>('/sales', {
-        method: 'POST',
-        body: JSON.stringify({
-          branchId,
-          terminalId,
-          cashSessionId: cashSession.id,
-          paymentMethod,
-          cashReceived: paymentMethod === 'cash' ? Number(cashReceived) : 0,
-          items: cart.map((line) => ({
-            productId: line.product.id,
-            quantity: line.quantity,
-            modifierOptionIds: line.options.map((option) => option.id),
-          })),
-        }),
-      });
+      let sale: Receipt;
+      if (orderToCharge) {
+        // Cobrar comanda existente
+        sale = await apiRequest<Receipt>(`/sales/orders/${orderToCharge.id}/charge`, {
+          method: 'POST',
+          body: JSON.stringify({
+            cashSessionId: cashSession.id,
+            paymentMethod,
+            cashReceived: paymentMethod === 'cash' ? Number(cashReceived) : 0,
+          }),
+        });
+        setOrderToCharge(null);
+        setActiveOrder(null);
+        await loadOrders();
+      } else {
+        // Venta directa mostrador
+        sale = await apiRequest<Receipt>('/sales', {
+          method: 'POST',
+          body: JSON.stringify({
+            branchId,
+            terminalId,
+            cashSessionId: cashSession.id,
+            paymentMethod,
+            cashReceived: paymentMethod === 'cash' ? Number(cashReceived) : 0,
+            items: cart.map((line) => ({
+              productId: line.product.id,
+              quantity: line.quantity,
+              modifierOptionIds: line.options.map((option) => option.id),
+            })),
+          }),
+        });
+      }
       setReceipt(sale);
       setPaymentOpen(false);
       setCart([]);
@@ -1835,6 +1919,129 @@ export default function CoffeeOSApp() {
       await loadSales();
     }, 'Venta registrada correctamente.');
   }
+
+  // ── COMANDAS: handlers ────────────────────────────────────
+  function handleOpenOrder(order: Order) {
+    setActiveOrder(order);
+    // Reconstituir el carrito desde los items de la comanda
+    const lines: CartLine[] = order.items.map((item) => {
+      const product = catalog.flatMap((c) => c.products).find((p) => p.id === item.productId);
+      if (!product) return null;
+      const opts = product.modifierGroups.flatMap((g) => g.options).filter((o) =>
+        item.modifiers.some((m) => m.modifierOptionId === o.id)
+      );
+      return {
+        key: `order-${item.id}`,
+        product,
+        quantity: item.quantity,
+        options: opts,
+      } as CartLine;
+    }).filter(Boolean) as CartLine[];
+    setCart(lines);
+    setPosMode('counter');
+  }
+
+  function handleSaveOrder() {
+    if (!cashSession) {
+      setNotice({ type: 'error', text: 'Primero abre la caja de esta terminal.' });
+      setView('cash');
+      return;
+    }
+    if (cart.length === 0) {
+      setNotice({ type: 'error', text: 'Agrega al menos un producto antes de guardar la comanda.' });
+      return;
+    }
+    if (activeOrder) {
+      // Actualizar comanda existente
+      void run(async () => {
+        const updated = await apiRequest<Order>(`/sales/orders/${activeOrder.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            items: cart.map((line) => ({
+              productId: line.product.id,
+              quantity: line.quantity,
+              modifierOptionIds: line.options.map((o) => o.id),
+            })),
+          }),
+        });
+        setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+        setActiveOrder(updated);
+        setNotice({ type: 'success', text: `Comanda "${updated.tableName}" actualizada.` });
+      }, '');
+    } else {
+      // Abrir modal para nueva comanda
+      setNewOrderTableName('');
+      setNewOrderCustomerName('');
+      setNewOrderNotes('');
+      setShowNewOrderModal(true);
+    }
+  }
+
+  function handleConfirmNewOrder() {
+    if (!cashSession) return;
+    if (!newOrderTableName.trim()) {
+      setNotice({ type: 'error', text: 'Ingresa un nombre de mesa o etiqueta.' });
+      return;
+    }
+    void run(async () => {
+      const created = await apiRequest<Order>('/sales/orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          branchId,
+          terminalId,
+          cashSessionId: cashSession.id,
+          tableName: newOrderTableName.trim(),
+          customerName: newOrderCustomerName.trim() || undefined,
+          notes: newOrderNotes.trim() || undefined,
+          items: cart.map((line) => ({
+            productId: line.product.id,
+            quantity: line.quantity,
+            modifierOptionIds: line.options.map((o) => o.id),
+          })),
+        }),
+      });
+      setOrders((prev) => [...prev, created]);
+      setActiveOrder(created);
+      setShowNewOrderModal(false);
+      setCart([]);
+      setNotice({ type: 'success', text: `Comanda "${created.tableName}" creada. Folio #${created.folio}` });
+    }, '');
+  }
+
+  function handlePrintPreTicket(order: Order) {
+    void run(async () => {
+      const updated = await apiRequest<Order>(`/sales/orders/${order.id}/pre-ticket`, { method: 'POST' });
+      setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+      if (activeOrder?.id === updated.id) setActiveOrder(updated);
+      setPreTicketOrder(updated);
+    }, '');
+  }
+
+  function handleChargeOrder(order: Order) {
+    if (!cashSession) {
+      setNotice({ type: 'error', text: 'Primero abre la caja de esta terminal.' });
+      setView('cash');
+      return;
+    }
+    setOrderToCharge(order);
+    setPaymentMethod('cash');
+    setCashReceived('');
+    setPaymentOpen(true);
+  }
+
+  function handleCancelOrder(order: Order) {
+    if (!window.confirm(`¿Cancelar la comanda "${order.tableName}" (#${order.folio})? Esta acción no se puede deshacer.`)) return;
+    void run(async () => {
+      await apiRequest(`/sales/orders/${order.id}`, { method: 'DELETE' });
+      setOrders((prev) => prev.filter((o) => o.id !== order.id));
+      if (activeOrder?.id === order.id) {
+        setActiveOrder(null);
+        setCart([]);
+      }
+    }, `Comanda "${order.tableName}" cancelada.`);
+  }
+
+
 
   function openCash(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -3601,6 +3808,100 @@ export default function CoffeeOSApp() {
           )}
 
           {view === 'pos' && branchId && terminalId && (
+            <>
+              {/* ── SELECTOR DE MODO ─────────────────────── */}
+              <div className="pos-mode-selector">
+                <button
+                  className={`pos-mode-btn${posMode === 'counter' ? ' active' : ''}`}
+                  onClick={() => setPosMode('counter')}
+                >
+                  🛒 Mostrador / Venta Directa
+                </button>
+                <button
+                  className={`pos-mode-btn${posMode === 'tables' ? ' active' : ''}`}
+                  onClick={() => setPosMode('tables')}
+                >
+                  📋 Comandas y Mesas
+                  {orders.length > 0 && <span className="orders-count-badge">{orders.length}</span>}
+                </button>
+              </div>
+
+              {/* ── VISTA COMANDAS Y MESAS ───────────────── */}
+              {posMode === 'tables' && (
+                <div className="orders-view-layout">
+                  <div className="orders-topbar">
+                    <h2>📋 Mesas / Comandas abiertas</h2>
+                    <button
+                      type="button"
+                      className="coffee-primary compact"
+                      onClick={() => { setPosMode('counter'); setActiveOrder(null); setCart([]); }}
+                    >
+                      + Nueva venta directa
+                    </button>
+                  </div>
+                  {orders.length === 0 ? (
+                    <div className="blank-state large">
+                      <h3>No hay comandas abiertas</h3>
+                      <p>Agrega productos en Mostrador y guárdalos como mesa o comanda.</p>
+                    </div>
+                  ) : (
+                    <div className="orders-grid">
+                      {orders.map((order) => (
+                        <div key={order.id} className={`order-card${order.status === 'printed' ? ' printed' : ''}`}>
+                          <div className="order-card-header">
+                            <span className="order-table-name">{order.tableName}</span>
+                            <span className={`order-status-badge ${order.status}`}>
+                              {order.status === 'printed' ? '🖨️ Pre-Ticket' : '🟢 Abierta'}
+                            </span>
+                          </div>
+                          <small className="order-folio">Folio #{order.folio}</small>
+                          {order.customerName && <small className="order-customer">Cliente: {order.customerName}</small>}
+                          <div className="order-items-preview">
+                            {order.items.slice(0, 3).map((item) => (
+                              <span key={item.id}>• {item.quantity}× {item.productName}</span>
+                            ))}
+                            {order.items.length > 3 && <span>…y {order.items.length - 3} más</span>}
+                          </div>
+                          <div className="order-total-badge">{money(Number(order.total))}</div>
+                          <div className="order-card-actions">
+                            <button
+                              type="button"
+                              className="order-btn-open"
+                              onClick={() => handleOpenOrder(order)}
+                            >
+                              ✏️ Abrir/Editar
+                            </button>
+                            <button
+                              type="button"
+                              className="order-btn-print"
+                              onClick={() => handlePrintPreTicket(order)}
+                            >
+                              🖨️ Pre-Ticket
+                            </button>
+                            <button
+                              type="button"
+                              className="order-btn-charge"
+                              onClick={() => handleChargeOrder(order)}
+                            >
+                              💳 Cobrar
+                            </button>
+                            <button
+                              type="button"
+                              className="order-btn-cancel"
+                              onClick={() => handleCancelOrder(order)}
+                            >
+                              🗑️
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ── VENTA DIRECTA / MOSTRADOR ───────────── */}
+              {posMode === 'counter' && (
             <div className="pos-layout">
               <section className="product-area">
                 <div className="pos-top-actions">
@@ -3609,6 +3910,7 @@ export default function CoffeeOSApp() {
                     <input
                       type="text"
                       className="pos-search-input"
+
                       placeholder="Buscar producto por nombre o descripción..."
                       value={posSearch}
                       onChange={(e) => setPosSearch(e.target.value)}
@@ -3716,19 +4018,34 @@ export default function CoffeeOSApp() {
               <aside className="cart-panel modern-cart">
                 <div className="cart-title">
                   <div>
-                    <small>ORDEN ACTUAL</small>
+                    <small>{activeOrder ? `COMANDA: ${activeOrder.tableName.toUpperCase()}` : 'ORDEN ACTUAL'}</small>
                     <h2>Carrito ({cart.reduce((s, i) => s + i.quantity, 0)})</h2>
                   </div>
                   {cart.length > 0 && (
                     <button
                       type="button"
                       className="cart-clear-btn"
-                      onClick={() => setCart([])}
+                      onClick={() => { setCart([]); if (activeOrder) { setActiveOrder(null); } }}
                     >
                       Vaciar
                     </button>
                   )}
                 </div>
+                {activeOrder && (
+                  <div className="active-order-banner">
+                    <div className="active-order-info">
+                      <span>📋 Mesa: <strong>{activeOrder.tableName}</strong></span>
+                      <span className="order-folio-small">Folio #{activeOrder.folio}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="coffee-link compact"
+                      onClick={() => { setActiveOrder(null); setCart([]); }}
+                    >
+                      ✕ Salir
+                    </button>
+                  </div>
+                )}
 
                 <div className="cart-lines">
                   {cart.map((line) => {
@@ -3821,15 +4138,37 @@ export default function CoffeeOSApp() {
                   </div>
                 </div>
 
-                <button
-                  className="coffee-primary charge-button touch-charge"
-                  disabled={busy || cart.length === 0 || !cashSession}
-                  onClick={beginPayment}
-                >
-                  💳 COBRAR {money(cartTotal)}
-                </button>
+                <div className="cart-actions-stack">
+                  <button
+                    type="button"
+                    className="coffee-secondary save-order-btn"
+                    disabled={busy || cart.length === 0 || !cashSession}
+                    onClick={handleSaveOrder}
+                  >
+                    💾 {activeOrder ? 'Actualizar Comanda' : 'Guardar como Mesa / Comanda'}
+                  </button>
+                  {activeOrder && (
+                    <button
+                      type="button"
+                      className="coffee-secondary"
+                      disabled={busy}
+                      onClick={() => handlePrintPreTicket(activeOrder)}
+                    >
+                      🖨️ Pre-Ticket
+                    </button>
+                  )}
+                  <button
+                    className="coffee-primary charge-button touch-charge"
+                    disabled={busy || cart.length === 0 || !cashSession}
+                    onClick={activeOrder ? () => handleChargeOrder(activeOrder) : beginPayment}
+                  >
+                    💳 {activeOrder ? `COBRAR MESA (${money(cartTotal)})` : `COBRAR ${money(cartTotal)}`}
+                  </button>
+                </div>
               </aside>
             </div>
+              )}
+            </>
           )}
         </div>
       </section>
@@ -3952,7 +4291,44 @@ export default function CoffeeOSApp() {
         addToCart(selectedProduct, selectedOptions, selectedQuantity);
       }}>Agregar a la venta</button></div></div></div>}
 
-      {paymentOpen && <div className="modal-backdrop"><div className="modifier-modal payment-modal"><button className="modal-close" disabled={busy} onClick={() => setPaymentOpen(false)}>×</button><small>FINALIZAR VENTA</small><h2>Pagar {money(cartTotal)}</h2><p>Selecciona cómo pagará el cliente.</p><fieldset className="payment-methods"><legend>Método de pago</legend><div><label><input type="radio" name="paymentMethod" checked={paymentMethod === 'cash'} onChange={() => setPaymentMethod('cash')} /> Efectivo</label><label><input type="radio" name="paymentMethod" checked={paymentMethod === 'card'} onChange={() => setPaymentMethod('card')} /> Tarjeta</label><label><input type="radio" name="paymentMethod" checked={paymentMethod === 'transfer'} onChange={() => setPaymentMethod('transfer')} /> Transferencia</label></div></fieldset>{paymentMethod === 'cash' && <><label className="cash-input">Efectivo recibido<input autoFocus type="number" min="0" step="0.01" value={cashReceived} onChange={(event) => setCashReceived(event.target.value)} placeholder="$0.00" /></label><div className="change-preview"><span>Cambio</span><b>{money(Math.max(0, Number(cashReceived || 0) - cartTotal))}</b></div></>}<div className="payment-actions"><button type="button" className="coffee-link" disabled={busy} onClick={() => setPaymentOpen(false)}>Cancelar</button><button type="button" className="coffee-primary" disabled={busy || (paymentMethod === 'cash' && Number(cashReceived) < cartTotal)} onClick={charge}>{busy ? 'Procesando…' : 'Confirmar pago'}</button></div></div></div>}
+      {paymentOpen && (
+        <div className="modal-backdrop">
+          <div className="modifier-modal payment-modal">
+            <button className="modal-close" disabled={busy} onClick={() => { setPaymentOpen(false); setOrderToCharge(null); }}>×</button>
+            <small>{orderToCharge ? `COBRAR COMANDA — ${orderToCharge.tableName}` : 'FINALIZAR VENTA'}</small>
+            <h2>Pagar {money(cartTotal)}</h2>
+            {orderToCharge && <p>Mesa: <strong>{orderToCharge.tableName}</strong> · Folio #{orderToCharge.folio}</p>}
+            {!orderToCharge && <p>Selecciona cómo pagará el cliente.</p>}
+            <fieldset className="payment-methods">
+              <legend>Método de pago</legend>
+              <div>
+                <label><input type="radio" name="paymentMethod" checked={paymentMethod === 'cash'} onChange={() => setPaymentMethod('cash')} /> Efectivo</label>
+                <label><input type="radio" name="paymentMethod" checked={paymentMethod === 'card'} onChange={() => setPaymentMethod('card')} /> Tarjeta</label>
+                <label><input type="radio" name="paymentMethod" checked={paymentMethod === 'transfer'} onChange={() => setPaymentMethod('transfer')} /> Transferencia</label>
+              </div>
+            </fieldset>
+            {paymentMethod === 'cash' && (
+              <>
+                <label className="cash-input">
+                  Efectivo recibido
+                  <input autoFocus type="number" min="0" step="0.01" value={cashReceived} onChange={(event) => setCashReceived(event.target.value)} placeholder="$0.00" />
+                </label>
+                <div className="change-preview">
+                  <span>Cambio</span>
+                  <b>{money(Math.max(0, Number(cashReceived || 0) - cartTotal))}</b>
+                </div>
+              </>
+            )}
+            <div className="payment-actions">
+              <button type="button" className="coffee-link" disabled={busy} onClick={() => { setPaymentOpen(false); setOrderToCharge(null); }}>Cancelar</button>
+              <button type="button" className="coffee-primary" disabled={busy || (paymentMethod === 'cash' && Number(cashReceived) < cartTotal)} onClick={charge}>
+                {busy ? 'Procesando…' : 'Confirmar pago'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
 
       {/* ── TICKET DUAL FORMATO ─────────────────────────────── */}
       {receipt && (
@@ -4104,6 +4480,112 @@ export default function CoffeeOSApp() {
             <div className="receipt-actions">
               <button className="coffee-primary" onClick={() => window.print()}>🖨️ Imprimir Corte Z</button>
               <button className="coffee-link" onClick={() => setPrintCorteZ(null)}>Cerrar</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── MODAL: NUEVA COMANDA / MESA ─────────────────────── */}
+      {showNewOrderModal && (
+        <div className="modal-backdrop">
+          <div className="modifier-modal coffee-form new-order-modal">
+            <button type="button" className="modal-close" onClick={() => setShowNewOrderModal(false)}>×</button>
+            <small>GUARDAR COMANDA</small>
+            <h2>¿A qué mesa o etiqueta?</h2>
+            <p>Elige rápido o escribe el nombre de la mesa / comanda.</p>
+            <div className="table-quick-chips">
+              {['Mesa 1','Mesa 2','Mesa 3','Mesa 4','Mesa 5','Barra','Terraza','Para Llevar'].map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  className={`table-quick-chip${newOrderTableName === name ? ' selected' : ''}`}
+                  onClick={() => setNewOrderTableName(name)}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+            <label>
+              Nombre de mesa / etiqueta *
+              <input
+                type="text"
+                value={newOrderTableName}
+                onChange={(e) => setNewOrderTableName(e.target.value)}
+                placeholder="Ej: Mesa 6, Terraza 2..."
+                required
+              />
+            </label>
+            <label>
+              Cliente (opcional)
+              <input
+                type="text"
+                value={newOrderCustomerName}
+                onChange={(e) => setNewOrderCustomerName(e.target.value)}
+                placeholder="Nombre del cliente..."
+              />
+            </label>
+            <label>
+              Notas (opcional)
+              <input
+                type="text"
+                value={newOrderNotes}
+                onChange={(e) => setNewOrderNotes(e.target.value)}
+                placeholder="Sin cebolla, alérgico a nueces..."
+              />
+            </label>
+            <div style={{ display: 'flex', gap: '10px', marginTop: '16px' }}>
+              <button type="button" className="coffee-link" onClick={() => setShowNewOrderModal(false)}>Cancelar</button>
+              <button
+                type="button"
+                className="coffee-primary"
+                disabled={busy || !newOrderTableName.trim()}
+                onClick={handleConfirmNewOrder}
+              >
+                {busy ? 'Guardando…' : '💾 Guardar Comanda'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── MODAL: PRE-TICKET ───────────────────────────────── */}
+      {preTicketOrder && (
+        <div className="modal-backdrop">
+          <div className="receipt-modal">
+            <div id="print-pre-ticket">
+              <div className="pre-ticket-header-tag">PRE-TICKET / CONSUMO</div>
+              <TicketLogoHeader settings={ticketSettings} size={28} />
+              <div className="ticket-brand">{ticketSettings.businessName || 'CoffeeOS'}</div>
+              {ticketSettings.address && <p className="ticket-meta">{ticketSettings.address}</p>}
+              <hr />
+              <div className="ticket-line"><span>Mesa</span><b>{preTicketOrder.tableName}</b></div>
+              <div className="ticket-line"><span>Folio</span><b>#{preTicketOrder.folio}</b></div>
+              {preTicketOrder.customerName && <div className="ticket-line"><span>Cliente</span><b>{preTicketOrder.customerName}</b></div>}
+              <div className="ticket-line ticket-meta-small"><span>{new Date(preTicketOrder.createdAt).toLocaleString('es-MX')}</span></div>
+              <hr />
+              <div className="ticket-items">
+                {preTicketOrder.items.map((item) => (
+                  <div key={item.id} className="ticket-item-row">
+                    <div className="ticket-item-desc">
+                      <span>{item.quantity}× {item.productName}</span>
+                      {item.modifiers.length > 0 && (
+                        <div className="ticket-modifiers">{item.modifiers.map((m) => m.name).join(', ')}</div>
+                      )}
+                    </div>
+                    <b>{money(Number(item.subtotal))}</b>
+                  </div>
+                ))}
+              </div>
+              <hr />
+              <div className="ticket-line"><span>Subtotal</span><b>{money(Number(preTicketOrder.subtotal))}</b></div>
+              <div className="ticket-total"><span>TOTAL</span><b>{money(Number(preTicketOrder.total))}</b></div>
+              <hr />
+              <p className="ticket-meta" style={{ textAlign: 'center', marginTop: '8px' }}>Precio sujeto a cambio hasta el cobro final</p>
+              <p className="ticket-meta" style={{ textAlign: 'center' }}>¡Gracias por su preferencia!</p>
+            </div>
+            <div className="receipt-actions">
+              <button className="coffee-primary" onClick={() => window.print()}>🖨️ Imprimir Pre-Ticket</button>
+              <button className="coffee-link" onClick={() => setPreTicketOrder(null)}>Cerrar</button>
             </div>
           </div>
         </div>

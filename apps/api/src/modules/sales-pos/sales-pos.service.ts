@@ -7,7 +7,12 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/database/prisma.service';
 import { getTenantContext } from '../../common/tenant/tenant-context';
-import type { CreateSaleDto } from './sales-pos.dto';
+import type {
+  CreateSaleDto,
+  CreateOrderDto,
+  UpdateOrderDto,
+  ChargeOrderDto,
+} from './sales-pos.dto';
 
 @Injectable()
 export class SalesPosService {
@@ -428,4 +433,349 @@ export class SalesPosService {
       });
     });
   }
+
+  listOrders(branchId: string, status?: string) {
+    return this.prisma.withTenantContext((tx) => {
+      const where: Prisma.OrderWhereInput = { branchId };
+      if (status) {
+        where.status = status;
+      } else {
+        where.status = { in: ['open', 'printed'] };
+      }
+      return tx.order.findMany({
+        where,
+        orderBy: { createdAt: 'asc' },
+        include: {
+          items: {
+            include: {
+              modifiers: true,
+            },
+          },
+        },
+      });
+    });
+  }
+
+  getOrder(orderId: string) {
+    return this.prisma.withTenantContext((tx) =>
+      tx.order.findUniqueOrThrow({
+        where: { id: orderId },
+        include: {
+          items: {
+            include: {
+              modifiers: true,
+            },
+          },
+        },
+      }),
+    );
+  }
+
+  createOrder(userId: string, dto: CreateOrderDto) {
+    const { tenantId } = getTenantContext();
+    return this.prisma.withTenantContext(async (tx) => {
+      const productIds = [...new Set(dto.items.map((item) => item.productId))];
+      const products = await tx.product.findMany({
+        where: { id: { in: productIds }, active: true },
+        include: {
+          modifierGroups: {
+            include: {
+              options: {
+                where: { active: true },
+              },
+            },
+          },
+        },
+      });
+      if (products.length !== productIds.length) {
+        throw new NotFoundException('Uno o más productos no existen o están inactivos');
+      }
+      const productMap = new Map(products.map((p) => [p.id, p]));
+
+      let totalAmount = new Prisma.Decimal(0);
+      const computedItems = dto.items.map((item) => {
+        const prod = productMap.get(item.productId)!;
+        const availableOptions = prod.modifierGroups.flatMap((g) => g.options);
+        const selectedOptions = availableOptions.filter((opt) =>
+          item.modifierOptionIds.includes(opt.id),
+        );
+        const optionsPriceDelta = selectedOptions.reduce(
+          (acc, opt) => acc.plus(opt.priceDelta),
+          new Prisma.Decimal(0),
+        );
+        const unitPrice = new Prisma.Decimal(prod.price).plus(optionsPriceDelta);
+        const subtotal = unitPrice.mul(item.quantity);
+        totalAmount = totalAmount.plus(subtotal);
+
+        return {
+          productId: prod.id,
+          productName: prod.name,
+          unitPrice,
+          quantity: item.quantity,
+          subtotal,
+          notes: item.notes,
+          options: selectedOptions,
+        };
+      });
+
+      const order = await tx.order.create({
+        data: {
+          tenantId,
+          branchId: dto.branchId,
+          terminalId: dto.terminalId,
+          tableName: dto.tableName,
+          customerName: dto.customerName,
+          notes: dto.notes,
+          createdByUserId: userId,
+          status: 'open',
+          subtotal: totalAmount,
+          total: totalAmount,
+        },
+      });
+
+      for (const item of computedItems) {
+        const orderItem = await tx.orderItem.create({
+          data: {
+            tenantId,
+            orderId: order.id,
+            productId: item.productId,
+            productName: item.productName,
+            unitPrice: item.unitPrice,
+            quantity: item.quantity,
+            subtotal: item.subtotal,
+            notes: item.notes,
+          },
+        });
+        if (item.options.length > 0) {
+          await tx.orderItemModifier.createMany({
+            data: item.options.map((opt) => ({
+              tenantId,
+              orderItemId: orderItem.id,
+              modifierOptionId: opt.id,
+              name: opt.name,
+              priceDelta: opt.priceDelta,
+            })),
+          });
+        }
+      }
+
+      return tx.order.findUniqueOrThrow({
+        where: { id: order.id },
+        include: {
+          items: {
+            include: {
+              modifiers: true,
+            },
+          },
+        },
+      });
+    });
+  }
+
+  updateOrder(orderId: string, dto: UpdateOrderDto) {
+    const { tenantId } = getTenantContext();
+    return this.prisma.withTenantContext(async (tx) => {
+      const existing = await tx.order.findUnique({
+        where: { id: orderId },
+      });
+      if (!existing || (existing.status !== 'open' && existing.status !== 'printed')) {
+        throw new NotFoundException('La comanda no existe o ya fue cerrada');
+      }
+
+      const updateData: Prisma.OrderUpdateInput = {};
+      if (dto.tableName !== undefined) updateData.tableName = dto.tableName;
+      if (dto.customerName !== undefined) updateData.customerName = dto.customerName;
+      if (dto.notes !== undefined) updateData.notes = dto.notes;
+
+      if (dto.items && dto.items.length > 0) {
+        const productIds = [...new Set(dto.items.map((item) => item.productId))];
+        const products = await tx.product.findMany({
+          where: { id: { in: productIds }, active: true },
+          include: {
+            modifierGroups: {
+              include: {
+                options: {
+                  where: { active: true },
+                },
+              },
+            },
+          },
+        });
+        const productMap = new Map(products.map((p) => [p.id, p]));
+
+        let totalAmount = new Prisma.Decimal(0);
+        const computedItems = dto.items.map((item) => {
+          const prod = productMap.get(item.productId);
+          if (!prod) throw new NotFoundException('Uno o más productos no existen');
+          const availableOptions = prod.modifierGroups.flatMap((g) => g.options);
+          const selectedOptions = availableOptions.filter((opt) =>
+            item.modifierOptionIds.includes(opt.id),
+          );
+          const optionsPriceDelta = selectedOptions.reduce(
+            (acc, opt) => acc.plus(opt.priceDelta),
+            new Prisma.Decimal(0),
+          );
+          const unitPrice = new Prisma.Decimal(prod.price).plus(optionsPriceDelta);
+          const subtotal = unitPrice.mul(item.quantity);
+          totalAmount = totalAmount.plus(subtotal);
+
+          return {
+            productId: prod.id,
+            productName: prod.name,
+            unitPrice,
+            quantity: item.quantity,
+            subtotal,
+            notes: item.notes,
+            options: selectedOptions,
+          };
+        });
+
+        await tx.orderItem.deleteMany({
+          where: { orderId },
+        });
+
+        for (const item of computedItems) {
+          const orderItem = await tx.orderItem.create({
+            data: {
+              tenantId,
+              orderId,
+              productId: item.productId,
+              productName: item.productName,
+              unitPrice: item.unitPrice,
+              quantity: item.quantity,
+              subtotal: item.subtotal,
+              notes: item.notes,
+            },
+          });
+          if (item.options.length > 0) {
+            await tx.orderItemModifier.createMany({
+              data: item.options.map((opt) => ({
+                tenantId,
+                orderItemId: orderItem.id,
+                modifierOptionId: opt.id,
+                name: opt.name,
+                priceDelta: opt.priceDelta,
+              })),
+            });
+          }
+        }
+
+        updateData.subtotal = totalAmount;
+        updateData.total = totalAmount;
+      }
+
+      await tx.order.update({
+        where: { id: orderId },
+        data: updateData,
+      });
+
+      return tx.order.findUniqueOrThrow({
+        where: { id: orderId },
+        include: {
+          items: {
+            include: {
+              modifiers: true,
+            },
+          },
+        },
+      });
+    });
+  }
+
+  markOrderPrinted(orderId: string) {
+    return this.prisma.withTenantContext((tx) =>
+      tx.order.update({
+        where: { id: orderId },
+        data: {
+          status: 'printed',
+          printedAt: new Date(),
+        },
+        include: {
+          items: {
+            include: {
+              modifiers: true,
+            },
+          },
+        },
+      }),
+    );
+  }
+
+  async chargeOrder(userId: string, orderId: string, dto: ChargeOrderDto) {
+    const order = await this.prisma.withTenantContext((tx) =>
+      tx.order.findUniqueOrThrow({
+        where: { id: orderId },
+        include: {
+          items: {
+            include: {
+              modifiers: true,
+            },
+          },
+        },
+      }),
+    );
+
+    if (order.status !== 'open' && order.status !== 'printed') {
+      throw new BadRequestException('Esta comanda ya está cerrada o cancelada');
+    }
+
+    if (order.items.length === 0) {
+      throw new BadRequestException('La comanda no tiene productos para cobrar');
+    }
+
+    const saleItems = order.items.map((item) => ({
+      productId: item.productId,
+      quantity: item.quantity,
+      modifierOptionIds: item.modifiers.map((m) => m.modifierOptionId),
+    }));
+
+    const sale = await this.create(userId, {
+      branchId: order.branchId,
+      terminalId: dto.terminalId,
+      cashSessionId: dto.cashSessionId,
+      items: saleItems,
+      paymentMethod: dto.paymentMethod,
+      cashReceived: dto.cashReceived,
+    });
+
+    await this.prisma.withTenantContext((tx) =>
+      tx.order.update({
+        where: { id: orderId },
+        data: {
+          status: 'closed',
+          closedAt: new Date(),
+          saleId: sale.id,
+        },
+      }),
+    );
+
+    return {
+      sale,
+      order: {
+        ...order,
+        status: 'closed',
+        closedAt: new Date(),
+        saleId: sale.id,
+      },
+    };
+  }
+
+  cancelOrder(orderId: string) {
+    return this.prisma.withTenantContext(async (tx) => {
+      const order = await tx.order.findUniqueOrThrow({
+        where: { id: orderId },
+      });
+      if (order.status === 'closed') {
+        throw new BadRequestException('No se puede cancelar una comanda que ya fue cobrada');
+      }
+      return tx.order.update({
+        where: { id: orderId },
+        data: {
+          status: 'cancelled',
+          closedAt: new Date(),
+        },
+      });
+    });
+  }
 }
+
