@@ -15,4 +15,9 @@ export class ReportingController {
   overview(@Query() query: ReportQueryDto) {
     return this.reportingService.overview(query);
   }
+
+  @Get('sales-history')
+  salesHistory(@Query() query: ReportQueryDto) {
+    return this.reportingService.salesHistory(query);
+  }
 }

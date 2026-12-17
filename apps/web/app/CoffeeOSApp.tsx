@@ -210,6 +210,7 @@ interface SalesSummary {
   transfer: string;
 }
 interface ReportAggregate {
+  count?: number;
   revenue: string;
   cost: string;
   profit: string;
@@ -227,6 +228,8 @@ interface ReportsOverview {
     units: { current: string; previous: string; difference: string; trend: string };
   };
   daily: (ReportAggregate & { date: string })[];
+  weekly: (ReportAggregate & { weekStart: string })[];
+  monthly: (ReportAggregate & { month: string })[];
   products: (ReportAggregate & { productId: string; name: string; category: string })[];
   categories: (ReportAggregate & { name: string })[];
   topProducts: (ReportAggregate & { productId: string; name: string; category: string })[];
@@ -579,6 +582,9 @@ export default function CoffeeOSApp() {
     return date.toISOString().slice(0, 10);
   });
   const [reportTo, setReportTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reportSalesHistory, setReportSalesHistory] = useState<RecentSale[]>([]);
+  const [reportPeriodTab, setReportPeriodTab] = useState<'daily' | 'weekly' | 'monthly' | 'tickets'>('daily');
+  const [reportPreset, setReportPreset] = useState<string>('30d');
   const [recipeRows, setRecipeRows] = useState<RecipeRow[]>([{ ingredientId: '', quantity: 1 }]);
   const [modifierGroups, setModifierGroups] = useState([blankModifierGroup()]);
   const [editingStock, setEditingStock] = useState<Stock | null>(null);
@@ -836,19 +842,60 @@ export default function CoffeeOSApp() {
     setSalesSummary(summary);
   }, [apiRequest, can, cashSession]);
 
-  const loadReports = useCallback(async () => {
+  const loadReports = useCallback(async (overrideFrom?: string, overrideTo?: string) => {
     if (!session || !can('sales.create')) {
       setReports(null);
+      setReportSalesHistory([]);
       return;
     }
     const params = new URLSearchParams();
-    if (reportFrom) params.set('from', reportFrom);
-    if (reportTo) params.set('to', reportTo);
+    const fromVal = overrideFrom ?? reportFrom;
+    const toVal = overrideTo ?? reportTo;
+    if (fromVal) params.set('from', fromVal);
+    if (toVal) params.set('to', toVal);
     if (branchId) params.set('branchId', branchId);
-    setReports(
-      await apiRequest<ReportsOverview>(`/reports/overview?${params.toString()}`),
-    );
+    const qs = params.toString();
+    const [overview, history] = await Promise.all([
+      apiRequest<ReportsOverview>(`/reports/overview?${qs}`),
+      apiRequest<RecentSale[]>(`/reports/sales-history?${qs}`),
+    ]);
+    setReports(overview);
+    setReportSalesHistory(history);
   }, [apiRequest, branchId, can, reportFrom, reportTo, session]);
+
+  function selectReportPreset(preset: 'today' | 'week' | 'month' | 'prevMonth' | '90d' | 'year') {
+    const now = new Date();
+    const toIso = (d: Date) => {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    };
+    let fromDate = new Date(now);
+    let toDate = new Date(now);
+    if (preset === 'today') {
+      fromDate = new Date(now);
+    } else if (preset === 'week') {
+      const day = now.getDay();
+      const diff = day === 0 ? -6 : 1 - day;
+      fromDate.setDate(now.getDate() + diff);
+    } else if (preset === 'month') {
+      fromDate = new Date(now.getFullYear(), now.getMonth(), 1);
+    } else if (preset === 'prevMonth') {
+      fromDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      toDate = new Date(now.getFullYear(), now.getMonth(), 0);
+    } else if (preset === '90d') {
+      fromDate.setDate(now.getDate() - 89);
+    } else if (preset === 'year') {
+      fromDate = new Date(now.getFullYear(), 0, 1);
+    }
+    const nextFrom = toIso(fromDate);
+    const nextTo = toIso(toDate);
+    setReportPreset(preset);
+    setReportFrom(nextFrom);
+    setReportTo(nextTo);
+    void run(() => loadReports(nextFrom, nextTo));
+  }
 
   // ── COMANDAS: cargar y polling ───────────────────────────
   const loadOrders = useCallback(async () => {
@@ -3751,14 +3798,34 @@ export default function CoffeeOSApp() {
           {view === 'reports' && (
             <div className="page-stack reports-page">
               <div className="intro">
-                <div><small>ANÁLISIS DEL NEGOCIO</small><h2>Ventas, costos y utilidad</h2><p>Consulta el desempeño de tu negocio usando los costos congelados en cada venta.</p></div>
-                <form className="report-filters" onSubmit={(event) => { event.preventDefault(); void run(loadReports, 'Reporte actualizado.'); }}>
-                  <label>Desde<input type="date" value={reportFrom} onChange={(event) => setReportFrom(event.target.value)} /></label>
-                  <label>Hasta<input type="date" value={reportTo} onChange={(event) => setReportTo(event.target.value)} /></label>
+                <div><small>REGISTRO PERMANENTE DE VENTAS</small><h2>Ventas por Día, Semana y Mes</h2><p>Todas tus ventas quedan guardadas de forma permanente. Consulta cualquier periodo o reimprime tickets pasados.</p></div>
+                <form className="report-filters" onSubmit={(event) => { event.preventDefault(); setReportPreset('custom'); void run(() => loadReports(), 'Reporte actualizado.'); }}>
+                  <label>Desde<input type="date" value={reportFrom} onChange={(event) => { setReportFrom(event.target.value); setReportPreset('custom'); }} /></label>
+                  <label>Hasta<input type="date" value={reportTo} onChange={(event) => { setReportTo(event.target.value); setReportPreset('custom'); }} /></label>
                   <button className="coffee-primary compact" disabled={busy}>Actualizar</button>
                   <button type="button" className="coffee-link" disabled={!reports} onClick={exportReportCsv}>Exportar CSV</button>
                   <button type="button" className="coffee-link" disabled={!reports} onClick={() => window.print()}>Imprimir / PDF</button>
                 </form>
+              </div>
+              <div className="report-presets">
+                {[
+                  ['today', 'Hoy'],
+                  ['week', 'Esta semana'],
+                  ['month', 'Este mes'],
+                  ['prevMonth', 'Mes anterior'],
+                  ['90d', 'Últimos 90 días'],
+                  ['year', 'Este año'],
+                ].map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`table-quick-chip${reportPreset === key ? ' selected' : ''}`}
+                    disabled={busy}
+                    onClick={() => selectReportPreset(key as 'today' | 'week' | 'month' | 'prevMonth' | '90d' | 'year')}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
               {!reports ? <div className="panel empty-banner">Selecciona un periodo y actualiza para cargar el reporte.</div> : <>
                 <div className="report-kpis">
@@ -3767,6 +3834,88 @@ export default function CoffeeOSApp() {
                   <div className="panel"><small>Costo</small><strong>{money(reports!.sales.cost)}</strong><span>Inventario actual {money(reports!.inventory.value)}</span></div>
                   <div className="panel"><small>Utilidad bruta</small><strong>{money(reports!.sales.profit)}</strong><span>Margen {Number(reports!.sales.margin).toFixed(2)}%</span></div>
                 </div>
+                <section className="panel report-table">
+                  <div className="panel-title">
+                    <h3>Registro Histórico Permanente</h3>
+                    <div className="report-period-tabs">
+                      <button type="button" className={`table-quick-chip${reportPeriodTab === 'daily' ? ' selected' : ''}`} onClick={() => setReportPeriodTab('daily')}>📅 Por Día ({reports!.daily.length})</button>
+                      <button type="button" className={`table-quick-chip${reportPeriodTab === 'weekly' ? ' selected' : ''}`} onClick={() => setReportPeriodTab('weekly')}>📆 Por Semana ({reports!.weekly?.length ?? 0})</button>
+                      <button type="button" className={`table-quick-chip${reportPeriodTab === 'monthly' ? ' selected' : ''}`} onClick={() => setReportPeriodTab('monthly')}>🗓️ Por Mes ({reports!.monthly?.length ?? 0})</button>
+                      <button type="button" className={`table-quick-chip${reportPeriodTab === 'tickets' ? ' selected' : ''}`} onClick={() => setReportPeriodTab('tickets')}>🧾 Tickets ({reportSalesHistory.length})</button>
+                    </div>
+                  </div>
+                  {reportPeriodTab === 'daily' && (
+                    reports!.daily.length === 0 ? <p>No hay ventas en este periodo.</p> : (
+                      <div className="report-list">
+                        {reports!.daily.map((day) => (
+                          <article key={day.date}>
+                            <div>
+                              <strong>{new Date(`${day.date}T12:00:00`).toLocaleDateString('es-MX', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' })}</strong>
+                              <small>{day.count ?? 0} ticket(s) · {day.units} productos vendidos</small>
+                            </div>
+                            <span><b>{money(day.revenue)}</b><small>Utilidad {money(day.profit)} ({Number(day.margin).toFixed(1)}%)</small></span>
+                          </article>
+                        ))}
+                      </div>
+                    )
+                  )}
+                  {reportPeriodTab === 'weekly' && (
+                    (!reports!.weekly || reports!.weekly.length === 0) ? <p>No hay ventas semanales en este periodo.</p> : (
+                      <div className="report-list">
+                        {reports!.weekly.map((week) => {
+                          const start = new Date(`${week.weekStart}T12:00:00`);
+                          const end = new Date(start);
+                          end.setDate(start.getDate() + 6);
+                          return (
+                            <article key={week.weekStart}>
+                              <div>
+                                <strong>Semana del {start.toLocaleDateString('es-MX', { day: '2-digit', month: 'short' })} al {end.toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' })}</strong>
+                                <small>{week.count ?? 0} ticket(s) · {week.units} productos vendidos</small>
+                              </div>
+                              <span><b>{money(week.revenue)}</b><small>Utilidad {money(week.profit)} ({Number(week.margin).toFixed(1)}%)</small></span>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    )
+                  )}
+                  {reportPeriodTab === 'monthly' && (
+                    (!reports!.monthly || reports!.monthly.length === 0) ? <p>No hay ventas mensuales en este periodo.</p> : (
+                      <div className="report-list">
+                        {reports!.monthly.map((m) => (
+                          <article key={m.month}>
+                            <div>
+                              <strong style={{ textTransform: 'capitalize' }}>{new Date(`${m.month}-15T12:00:00`).toLocaleDateString('es-MX', { month: 'long', year: 'numeric' })}</strong>
+                              <small>{m.count ?? 0} ticket(s) · {m.units} productos vendidos</small>
+                            </div>
+                            <span><b>{money(m.revenue)}</b><small>Utilidad {money(m.profit)} ({Number(m.margin).toFixed(1)}%)</small></span>
+                          </article>
+                        ))}
+                      </div>
+                    )
+                  )}
+                  {reportPeriodTab === 'tickets' && (
+                    reportSalesHistory.length === 0 ? <p>No hay tickets registrados en este periodo.</p> : (
+                      <div className="report-list">
+                        {reportSalesHistory.map((sale) => (
+                          <article key={sale.id}>
+                            <div>
+                              <strong>Ticket #{sale.folio} · {new Date(sale.createdAt).toLocaleString('es-MX')}</strong>
+                              <small>
+                                {sale.branch.name} ({sale.terminal.name}) · {sale.items.map((i) => `${i.quantity}× ${i.productName}`).join(', ')}
+                              </small>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                              <span className={`payment-badge ${sale.paymentMethod}`}>{paymentLabel(sale.paymentMethod)}</span>
+                              <b>{money(sale.total)}</b>
+                              <button type="button" className="coffee-primary compact" onClick={() => setReceipt(sale)}>🖨️ Ver ticket</button>
+                            </div>
+                          </article>
+                        ))}
+                      </div>
+                    )
+                  )}
+                </section>
                 <section className="panel report-table"><div className="panel-title"><h3>Comparación con el periodo anterior</h3><span>Periodo equivalente</span></div><div className="comparison-grid">{[['Ventas', reports!.comparison.revenue, money], ['Costo', reports!.comparison.cost, money], ['Utilidad', reports!.comparison.profit, money], ['Margen', reports!.comparison.margin, (value: string) => `${Number(value).toFixed(2)}%`], ['Unidades', reports!.comparison.units, (value: string) => Number(value).toFixed(0)]].map(([label, metric, formatter]) => { const data = metric as { current: string; previous: string; difference: string; trend: string }; const format = formatter as (value: string) => string; return <article key={String(label)}><div><strong>{String(label)}</strong><small>Actual {format(data.current)} · Anterior {format(data.previous)}</small></div><span className={data.trend === 'down' ? 'negative' : ''}><b>{data.trend === 'stable' ? 'Sin cambio' : data.trend === 'up' ? 'Subió' : 'Bajó'}</b><small>{format(data.difference)}</small></span></article>; })}</div></section>
                 <section className="panel report-table"><div className="panel-title"><h3>Alertas de información</h3><span>Revisa antes de tomar decisiones</span></div><div className="alert-summary"><span className={reports!.alerts.lowMarginProducts ? 'warning' : ''}>Margen bajo: <b>{reports!.alerts.lowMarginProducts}</b></span><span className={reports!.alerts.lowStockIngredients ? 'warning' : ''}>Bajo mínimo: <b>{reports!.alerts.lowStockIngredients}</b></span><span className={reports!.alerts.salesWithoutCost ? 'warning' : ''}>Ventas sin costo: <b>{reports!.alerts.salesWithoutCost}</b></span><span className={reports!.alerts.productsWithoutRecipe ? 'warning' : ''}>Sin receta: <b>{reports!.alerts.productsWithoutRecipe}</b></span></div></section>
                 <div className="report-columns">
@@ -3777,7 +3926,6 @@ export default function CoffeeOSApp() {
                   <section className="panel report-table"><div className="panel-title"><h3>Productos con margen bajo</h3><span>Menos de 30%</span></div>{reports!.lowMarginProducts.length === 0 ? <p>No se detectaron productos con margen bajo.</p> : <div className="report-list">{reports!.lowMarginProducts.map((product) => <article key={product.productId}><div><strong>{product.name}</strong><small>{product.category} · costo {money(product.cost)}</small></div><span className="negative"><b>{Number(product.margin).toFixed(2)}%</b><small>{money(product.profit)} utilidad</small></span></article>)}</div>}</section>
                   <section className="panel report-table"><div className="panel-title"><h3>Inventario y avisos</h3><span>{reports!.inventory.trackedIngredients} ingredientes</span></div>{reports!.inventory.lowStock.length === 0 ? <p>No hay ingredientes por debajo del mínimo.</p> : <div className="report-list">{reports!.inventory.lowStock.map((stock) => <article key={stock.ingredientId}><div><strong>{stock.name}</strong><small>Quedan {stock.quantity} {stock.unit} · mínimo {stock.minQuantity}</small></div><span><b>{money(stock.averageUnitCost)}</b><small>Costo unitario</small></span></article>)}</div>}</section>
                 </div>
-                <section className="panel report-table"><div className="panel-title"><h3>Ventas por día</h3><span>{reports!.daily.length} días con ventas</span></div>{reports!.daily.length === 0 ? <p>No hay ventas en este periodo.</p> : <div className="report-list">{reports!.daily.map((day) => <article key={day.date}><div><strong>{new Date(`${day.date}T12:00:00`).toLocaleDateString('es-MX')}</strong><small>{day.units} productos vendidos</small></div><span><b>{money(day.revenue)}</b><small>Utilidad {money(day.profit)}</small></span></article>)}</div>}</section>
               </>}
             </div>
           )}

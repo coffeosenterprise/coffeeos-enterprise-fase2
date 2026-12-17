@@ -3,6 +3,7 @@ import { PrismaService } from '../../common/database/prisma.service';
 import type { ReportQueryDto } from './reporting.dto';
 
 type Aggregate = {
+  count: number;
   revenue: number;
   cost: number;
   profit: number;
@@ -10,6 +11,7 @@ type Aggregate = {
 };
 
 const emptyAggregate = (): Aggregate => ({
+  count: 0,
   revenue: 0,
   cost: 0,
   profit: 0,
@@ -17,6 +19,7 @@ const emptyAggregate = (): Aggregate => ({
 });
 
 const formatAggregate = (value: Aggregate) => ({
+  count: value.count,
   revenue: value.revenue.toFixed(2),
   cost: value.cost.toFixed(2),
   profit: value.profit.toFixed(2),
@@ -25,6 +28,14 @@ const formatAggregate = (value: Aggregate) => ({
     : '0.00',
   units: value.units,
 });
+
+const getWeekStart = (date: Date): string => {
+  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const day = d.getUTCDay();
+  const diff = day === 0 ? -6 : 1 - day; // Monday as start of week
+  d.setUTCDate(d.getUTCDate() + diff);
+  return d.toISOString().slice(0, 10);
+};
 
 const aggregateSales = (
   sales: {
@@ -118,6 +129,8 @@ export class ReportingService {
 
       const totals = emptyAggregate();
       const daily = new Map<string, Aggregate>();
+      const weekly = new Map<string, Aggregate>();
+      const monthly = new Map<string, Aggregate>();
       const products = new Map<
         string,
         Aggregate & { productId: string; name: string; category: string }
@@ -126,15 +139,29 @@ export class ReportingService {
 
       for (const sale of sales) {
         const day = sale.createdAt.toISOString().slice(0, 10);
-        const dayAggregate = daily.get(day) ?? emptyAggregate();
-        dayAggregate.revenue += Number(sale.total);
-        dayAggregate.cost += Number(sale.costTotal);
-        dayAggregate.profit += Number(sale.grossProfit);
-        dayAggregate.units += sale.items.reduce(
+        const weekStart = getWeekStart(sale.createdAt);
+        const month = sale.createdAt.toISOString().slice(0, 7);
+        const saleUnits = sale.items.reduce(
           (sum, item) => sum + item.quantity,
           0,
         );
-        daily.set(day, dayAggregate);
+        const saleRevenue = Number(sale.total);
+        const saleCost = Number(sale.costTotal);
+        const saleProfit = Number(sale.grossProfit);
+
+        for (const [map, key] of [
+          [daily, day],
+          [weekly, weekStart],
+          [monthly, month],
+        ] as const) {
+          const agg = map.get(key) ?? emptyAggregate();
+          agg.count += 1;
+          agg.revenue += saleRevenue;
+          agg.cost += saleCost;
+          agg.profit += saleProfit;
+          agg.units += saleUnits;
+          map.set(key, agg);
+        }
 
         for (const item of sale.items) {
           const revenue = Number(item.subtotal);
@@ -229,15 +256,23 @@ export class ReportingService {
           to: to.toISOString(),
         },
         sales: {
-          count: sales.length,
           ...formatAggregate(totals),
+          count: sales.length,
           averageTicket: sales.length
             ? (totals.revenue / sales.length).toFixed(2)
-          : '0.00',
+            : '0.00',
         },
         comparison: compareAggregates(totals, aggregateSales(previousSales)),
         daily: [...daily.entries()].map(([date, aggregate]) => ({
           date,
+          ...formatAggregate(aggregate),
+        })),
+        weekly: [...weekly.entries()].map(([weekStart, aggregate]) => ({
+          weekStart,
+          ...formatAggregate(aggregate),
+        })),
+        monthly: [...monthly.entries()].map(([month, aggregate]) => ({
+          month,
           ...formatAggregate(aggregate),
         })),
         products: productRows,
@@ -257,5 +292,39 @@ export class ReportingService {
         },
       };
     });
+  }
+
+  salesHistory(query: ReportQueryDto) {
+    const to = query.to
+      ? new Date(`${query.to.slice(0, 10)}T23:59:59.999Z`)
+      : new Date();
+    const from = query.from
+      ? new Date(`${query.from.slice(0, 10)}T00:00:00.000Z`)
+      : new Date(to.getTime() - 29 * 24 * 60 * 60 * 1000);
+
+    if (
+      Number.isNaN(from.getTime()) ||
+      Number.isNaN(to.getTime()) ||
+      from > to
+    ) {
+      throw new BadRequestException('El periodo del historial no es valido');
+    }
+
+    return this.prisma.withTenantContext((tx) =>
+      tx.sale.findMany({
+        where: {
+          status: 'completed',
+          createdAt: { gte: from, lte: to },
+          ...(query.branchId ? { branchId: query.branchId } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 500,
+        include: {
+          items: { include: { modifiers: true } },
+          branch: true,
+          terminal: true,
+        },
+      }),
+    );
   }
 }

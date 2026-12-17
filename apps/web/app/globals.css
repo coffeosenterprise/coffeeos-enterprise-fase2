@@ -1382,3 +1382,17 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
   border-color: var(--green);
   color: #fff;
 }
+
+/* ── FASE 3: Registro Permanente de Ventas (Día, Semana, Mes) ── */
+.report-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: -6px;
+}
+
+.report-period-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
