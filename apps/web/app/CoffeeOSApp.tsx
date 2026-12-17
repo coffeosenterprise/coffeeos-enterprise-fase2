@@ -909,10 +909,27 @@ export default function CoffeeOSApp() {
 
   useEffect(() => {
     if (!branchId || !session) return;
-    void loadOrders();
-    const interval = window.setInterval(() => { void loadOrders(); }, 10000);
-    return () => window.clearInterval(interval);
-  }, [branchId, session, loadOrders]);
+    const syncLive = () => {
+      void loadOrders().catch(() => {});
+      if (terminalId) void loadCash().catch(() => {});
+      void loadSales().catch(() => {});
+    };
+    syncLive();
+    const interval = window.setInterval(syncLive, 10000);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'hidden') return;
+      syncLive();
+      void loadStocks().catch(() => {});
+      void loadCatalog().catch(() => {});
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [branchId, terminalId, session, loadOrders, loadCash, loadSales, loadStocks, loadCatalog]);
 
   function exportReportCsv() {
     if (!reports) return;
@@ -1964,6 +1981,7 @@ export default function CoffeeOSApp() {
       setPaymentMethod('cash');
       await loadStocks();
       await loadSales();
+      await loadCash();
     }, 'Venta registrada correctamente.');
   }
 
@@ -1989,11 +2007,6 @@ export default function CoffeeOSApp() {
   }
 
   function handleSaveOrder() {
-    if (!cashSession) {
-      setNotice({ type: 'error', text: 'Primero abre la caja de esta terminal.' });
-      setView('cash');
-      return;
-    }
     if (cart.length === 0) {
       setNotice({ type: 'error', text: 'Agrega al menos un producto antes de guardar la comanda.' });
       return;
@@ -2012,7 +2025,8 @@ export default function CoffeeOSApp() {
           }),
         });
         setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
-        setActiveOrder(updated);
+        setActiveOrder(null);
+        setCart([]);
         setNotice({ type: 'success', text: `Comanda "${updated.tableName}" actualizada.` });
       }, '');
     } else {
@@ -2025,7 +2039,6 @@ export default function CoffeeOSApp() {
   }
 
   function handleConfirmNewOrder() {
-    if (!cashSession) return;
     if (!newOrderTableName.trim()) {
       setNotice({ type: 'error', text: 'Ingresa un nombre de mesa o etiqueta.' });
       return;
@@ -2035,8 +2048,7 @@ export default function CoffeeOSApp() {
         method: 'POST',
         body: JSON.stringify({
           branchId,
-          terminalId,
-          cashSessionId: cashSession.id,
+          terminalId: terminalId || undefined,
           tableName: newOrderTableName.trim(),
           customerName: newOrderCustomerName.trim() || undefined,
           notes: newOrderNotes.trim() || undefined,
@@ -2048,7 +2060,7 @@ export default function CoffeeOSApp() {
         }),
       });
       setOrders((prev) => [...prev, created]);
-      setActiveOrder(created);
+      setActiveOrder(null);
       setShowNewOrderModal(false);
       setCart([]);
       setNotice({ type: 'success', text: `Comanda "${created.tableName}" creada. Folio #${created.folio}` });
@@ -4290,7 +4302,7 @@ export default function CoffeeOSApp() {
                   <button
                     type="button"
                     className="coffee-secondary save-order-btn"
-                    disabled={busy || cart.length === 0 || !cashSession}
+                    disabled={busy || cart.length === 0}
                     onClick={handleSaveOrder}
                   >
                     💾 {activeOrder ? 'Actualizar Comanda' : 'Guardar como Mesa / Comanda'}
