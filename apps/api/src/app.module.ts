@@ -48,7 +48,7 @@ import { ReportingModule } from './modules/reporting/reporting.module';
     ThrottlerModule.forRoot([
       {
         ttl: 60_000,
-        limit: 300,
+        limit: 1200,
       },
     ]),
     HealthModule,

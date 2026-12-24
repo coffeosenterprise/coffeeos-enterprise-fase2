@@ -907,20 +907,39 @@ export default function CoffeeOSApp() {
     setOrders(result);
   }, [apiRequest, branchId, session]);
 
+  const syncHandlersRef = useRef({
+    loadOrders,
+    loadCash,
+    loadSales,
+    loadStocks,
+    loadCatalog,
+  });
   useEffect(() => {
-    if (!branchId || !session) return;
+    syncHandlersRef.current = {
+      loadOrders,
+      loadCash,
+      loadSales,
+      loadStocks,
+      loadCatalog,
+    };
+  }, [loadOrders, loadCash, loadSales, loadStocks, loadCatalog]);
+
+  const isAuthenticated = Boolean(session);
+  useEffect(() => {
+    if (!branchId || !isAuthenticated) return;
     const syncLive = () => {
-      void loadOrders().catch(() => {});
-      if (terminalId) void loadCash().catch(() => {});
-      void loadSales().catch(() => {});
+      if (document.visibilityState === 'hidden') return;
+      void syncHandlersRef.current.loadOrders().catch(() => {});
+      if (terminalId) void syncHandlersRef.current.loadCash().catch(() => {});
+      void syncHandlersRef.current.loadSales().catch(() => {});
     };
     syncLive();
-    const interval = window.setInterval(syncLive, 10000);
+    const interval = window.setInterval(syncLive, 20000);
     const onFocusOrVisible = () => {
       if (document.visibilityState === 'hidden') return;
       syncLive();
-      void loadStocks().catch(() => {});
-      void loadCatalog().catch(() => {});
+      void syncHandlersRef.current.loadStocks().catch(() => {});
+      void syncHandlersRef.current.loadCatalog().catch(() => {});
     };
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
@@ -929,7 +948,7 @@ export default function CoffeeOSApp() {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [branchId, terminalId, session, loadOrders, loadCash, loadSales, loadStocks, loadCatalog]);
+  }, [branchId, terminalId, isAuthenticated]);
 
   function exportReportCsv() {
     if (!reports) return;
