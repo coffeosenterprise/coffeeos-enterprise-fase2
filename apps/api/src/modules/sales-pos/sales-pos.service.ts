@@ -729,9 +729,24 @@ export class SalesPosService {
       modifierOptionIds: item.modifiers.map((m) => m.modifierOptionId),
     }));
 
+    let resolvedTerminalId = dto.terminalId ?? order.terminalId ?? undefined;
+    if (!resolvedTerminalId) {
+      const cashSession = await this.prisma.withTenantContext((tx) =>
+        tx.cashSession.findUnique({
+          where: { id: dto.cashSessionId },
+          select: { terminalId: true },
+        }),
+      );
+      resolvedTerminalId = cashSession?.terminalId ?? undefined;
+    }
+
+    if (!resolvedTerminalId) {
+      throw new BadRequestException('No se pudo determinar la terminal de cobro');
+    }
+
     const sale = await this.create(userId, {
       branchId: order.branchId,
-      terminalId: dto.terminalId,
+      terminalId: resolvedTerminalId,
       cashSessionId: dto.cashSessionId,
       items: saleItems,
       paymentMethod: dto.paymentMethod,
@@ -749,15 +764,7 @@ export class SalesPosService {
       }),
     );
 
-    return {
-      sale,
-      order: {
-        ...order,
-        status: 'closed',
-        closedAt: new Date(),
-        saleId: sale.id,
-      },
-    };
+    return sale;
   }
 
   cancelOrder(orderId: string) {

@@ -456,6 +456,18 @@ function BarcodeSVG({ value }: { value: string | number }) {
   );
 }
 
+function formatTicketSerial(
+  folio: number,
+  createdAt: string,
+  id?: string,
+  prefix: 'TCK' | 'PRE' = 'TCK',
+) {
+  const year = new Date(createdAt).getFullYear() || new Date().getFullYear();
+  const num = String(folio).padStart(6, '0');
+  const code = id ? `-${id.replace(/-/g, '').slice(0, 6).toUpperCase()}` : '';
+  return `${prefix}-${year}-${num}${code}`;
+}
+
 function TicketLogoHeader({
   settings,
   size = 32,
@@ -585,6 +597,8 @@ export default function CoffeeOSApp() {
   const [reportSalesHistory, setReportSalesHistory] = useState<RecentSale[]>([]);
   const [reportPeriodTab, setReportPeriodTab] = useState<'daily' | 'weekly' | 'monthly' | 'tickets'>('daily');
   const [reportPreset, setReportPreset] = useState<string>('30d');
+  const [ticketSearch, setTicketSearch] = useState('');
+  const [dailySalesSearch, setDailySalesSearch] = useState('');
   const [recipeRows, setRecipeRows] = useState<RecipeRow[]>([{ ingredientId: '', quantity: 1 }]);
   const [modifierGroups, setModifierGroups] = useState([blankModifierGroup()]);
   const [editingStock, setEditingStock] = useState<Stock | null>(null);
@@ -1964,14 +1978,19 @@ export default function CoffeeOSApp() {
       let sale: Receipt;
       if (orderToCharge) {
         // Cobrar comanda existente
-        sale = await apiRequest<Receipt>(`/sales/orders/${orderToCharge.id}/charge`, {
-          method: 'POST',
-          body: JSON.stringify({
-            cashSessionId: cashSession.id,
-            paymentMethod,
-            cashReceived: paymentMethod === 'cash' ? Number(cashReceived) : 0,
-          }),
-        });
+        const charged = await apiRequest<Receipt | { sale: Receipt }>(
+          `/sales/orders/${orderToCharge.id}/charge`,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              terminalId: terminalId || undefined,
+              cashSessionId: cashSession.id,
+              paymentMethod,
+              cashReceived: paymentMethod === 'cash' ? Number(cashReceived) : 0,
+            }),
+          },
+        );
+        sale = 'sale' in charged ? charged.sale : charged;
         setOrderToCharge(null);
         setActiveOrder(null);
         await loadOrders();
@@ -3925,27 +3944,63 @@ export default function CoffeeOSApp() {
                       </div>
                     )
                   )}
-                  {reportPeriodTab === 'tickets' && (
-                    reportSalesHistory.length === 0 ? <p>No hay tickets registrados en este periodo.</p> : (
-                      <div className="report-list">
-                        {reportSalesHistory.map((sale) => (
-                          <article key={sale.id}>
-                            <div>
-                              <strong>Ticket #{sale.folio} · {new Date(sale.createdAt).toLocaleString('es-MX')}</strong>
-                              <small>
-                                {sale.branch.name} ({sale.terminal.name}) · {sale.items.map((i) => `${i.quantity}× ${i.productName}`).join(', ')}
-                              </small>
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                              <span className={`payment-badge ${sale.paymentMethod}`}>{paymentLabel(sale.paymentMethod)}</span>
-                              <b>{money(sale.total)}</b>
-                              <button type="button" className="coffee-primary compact" onClick={() => setReceipt(sale)}>🖨️ Ver ticket</button>
-                            </div>
-                          </article>
-                        ))}
-                      </div>
-                    )
-                  )}
+                  {reportPeriodTab === 'tickets' && (() => {
+                    const q = ticketSearch.trim().toLowerCase();
+                    const filteredTickets = reportSalesHistory.filter((sale) => {
+                      if (!q) return true;
+                      const serial = formatTicketSerial(sale.folio, sale.createdAt, sale.id).toLowerCase();
+                      const folioStr = String(sale.folio);
+                      const itemsStr = sale.items.map((i) => i.productName.toLowerCase()).join(' ');
+                      const payStr = paymentLabel(sale.paymentMethod).toLowerCase();
+                      return (
+                        serial.includes(q) ||
+                        folioStr.includes(q.replace('#', '')) ||
+                        itemsStr.includes(q) ||
+                        payStr.includes(q) ||
+                        sale.branch.name.toLowerCase().includes(q)
+                      );
+                    });
+                    return (
+                      <>
+                        <div className="ticket-search-bar">
+                          <input
+                            type="text"
+                            className="pos-search-input"
+                            placeholder="🔍 Buscar ticket por número (#14), N° de serie (TCK-...), producto o método de pago..."
+                            value={ticketSearch}
+                            onChange={(e) => setTicketSearch(e.target.value)}
+                          />
+                          {ticketSearch && (
+                            <button type="button" className="coffee-link compact" onClick={() => setTicketSearch('')}>Limpiar</button>
+                          )}
+                        </div>
+                        {filteredTickets.length === 0 ? (
+                          <p>No se encontraron tickets{ticketSearch ? ` para “${ticketSearch}”` : ' en este periodo'}.</p>
+                        ) : (
+                          <div className="report-list">
+                            {filteredTickets.map((sale) => {
+                              const serial = formatTicketSerial(sale.folio, sale.createdAt, sale.id);
+                              return (
+                                <article key={sale.id}>
+                                  <div>
+                                    <strong>Ticket #{sale.folio} · <span className="ticket-serial-pill">{serial}</span></strong>
+                                    <small>
+                                      {new Date(sale.createdAt).toLocaleString('es-MX')} · {sale.branch.name} ({sale.terminal.name}) · {sale.items.map((i) => `${i.quantity}× ${i.productName}`).join(', ')}
+                                    </small>
+                                  </div>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                    <span className={`payment-badge ${sale.paymentMethod}`}>{paymentLabel(sale.paymentMethod)}</span>
+                                    <b>{money(sale.total)}</b>
+                                    <button type="button" className="coffee-primary compact" onClick={() => setReceipt(sale)}>🖨️ Ver ticket</button>
+                                  </div>
+                                </article>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </section>
                 <section className="panel report-table"><div className="panel-title"><h3>Comparación con el periodo anterior</h3><span>Periodo equivalente</span></div><div className="comparison-grid">{[['Ventas', reports!.comparison.revenue, money], ['Costo', reports!.comparison.cost, money], ['Utilidad', reports!.comparison.profit, money], ['Margen', reports!.comparison.margin, (value: string) => `${Number(value).toFixed(2)}%`], ['Unidades', reports!.comparison.units, (value: string) => Number(value).toFixed(0)]].map(([label, metric, formatter]) => { const data = metric as { current: string; previous: string; difference: string; trend: string }; const format = formatter as (value: string) => string; return <article key={String(label)}><div><strong>{String(label)}</strong><small>Actual {format(data.current)} · Anterior {format(data.previous)}</small></div><span className={data.trend === 'down' ? 'negative' : ''}><b>{data.trend === 'stable' ? 'Sin cambio' : data.trend === 'up' ? 'Subió' : 'Bajó'}</b><small>{format(data.difference)}</small></span></article>; })}</div></section>
                 <section className="panel report-table"><div className="panel-title"><h3>Alertas de información</h3><span>Revisa antes de tomar decisiones</span></div><div className="alert-summary"><span className={reports!.alerts.lowMarginProducts ? 'warning' : ''}>Margen bajo: <b>{reports!.alerts.lowMarginProducts}</b></span><span className={reports!.alerts.lowStockIngredients ? 'warning' : ''}>Bajo mínimo: <b>{reports!.alerts.lowStockIngredients}</b></span><span className={reports!.alerts.salesWithoutCost ? 'warning' : ''}>Ventas sin costo: <b>{reports!.alerts.salesWithoutCost}</b></span><span className={reports!.alerts.productsWithoutRecipe ? 'warning' : ''}>Sin receta: <b>{reports!.alerts.productsWithoutRecipe}</b></span></div></section>
@@ -4532,6 +4587,7 @@ export default function CoffeeOSApp() {
                 )}
                 <hr />
                 <div className="ticket-line"><span>Folio #{receipt.folio}</span><span>{new Date(receipt.createdAt).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}</span></div>
+                <div className="ticket-line ticket-meta-small"><span>Serie: <b>{formatTicketSerial(receipt.folio, receipt.createdAt, receipt.id)}</b></span></div>
                 <div className="ticket-line ticket-meta-small"><span>{receipt.branch.name}</span><span>{receipt.terminal.name}</span></div>
                 <div className="ticket-meta" style={{ textAlign: 'center', fontSize: '9px' }}>{new Date(receipt.createdAt).toLocaleDateString('es-MX', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</div>
                 <hr />
@@ -4593,32 +4649,56 @@ export default function CoffeeOSApp() {
                 <strong>{recentSales.length > 0 ? money(Number(salesSummary?.total ?? 0) / recentSales.length) : money(0)}</strong>
               </div>
             </div>
+            <div className="ticket-search-bar" style={{ marginBottom: '12px' }}>
+              <input
+                type="text"
+                className="pos-search-input"
+                placeholder="🔍 Buscar ticket por número, serie o producto..."
+                value={dailySalesSearch}
+                onChange={(e) => setDailySalesSearch(e.target.value)}
+              />
+            </div>
             <div className="recent-sales-list">
-              {recentSales.length === 0 ? (
-                <p style={{ textAlign: 'center', color: 'var(--muted)', padding: '20px 0' }}>No hay ventas registradas en este turno.</p>
-              ) : (
-                recentSales.map((sale) => (
-                  <article className="recent-sale" key={sale.id}>
-                    <div>
-                      <strong>Ticket #{sale.folio}</strong>
-                      <small style={{ display: 'block', color: 'var(--muted)', fontSize: '11px', marginTop: '2px' }}>
-                        {new Date(sale.createdAt).toLocaleString('es-MX')} · {sale.items.reduce((s, i) => s + i.quantity, 0)} producto(s)
-                      </small>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <span className={`payment-badge ${sale.paymentMethod}`}>{paymentLabel(sale.paymentMethod)}</span>
-                      <b>{money(sale.total)}</b>
-                      <button
-                        type="button"
-                        className="coffee-primary compact"
-                        onClick={() => { setReceipt(sale); setShowDailySales(false); }}
-                      >
-                        🖨️ Ver ticket
-                      </button>
-                    </div>
-                  </article>
-                ))
-              )}
+              {(() => {
+                const q = dailySalesSearch.trim().toLowerCase();
+                const filteredDaily = recentSales.filter((sale) => {
+                  if (!q) return true;
+                  const serial = formatTicketSerial(sale.folio, sale.createdAt, sale.id).toLowerCase();
+                  return (
+                    serial.includes(q) ||
+                    String(sale.folio).includes(q.replace('#', '')) ||
+                    sale.items.some((i) => i.productName.toLowerCase().includes(q)) ||
+                    paymentLabel(sale.paymentMethod).toLowerCase().includes(q)
+                  );
+                });
+                if (filteredDaily.length === 0) {
+                  return <p style={{ textAlign: 'center', color: 'var(--muted)', padding: '20px 0' }}>{dailySalesSearch ? 'No hay tickets que coincidan con tu búsqueda.' : 'No hay ventas registradas en este turno.'}</p>;
+                }
+                return filteredDaily.map((sale) => {
+                  const serial = formatTicketSerial(sale.folio, sale.createdAt, sale.id);
+                  return (
+                    <article className="recent-sale" key={sale.id}>
+                      <div>
+                        <strong>Ticket #{sale.folio} · <span className="ticket-serial-pill">{serial}</span></strong>
+                        <small style={{ display: 'block', color: 'var(--muted)', fontSize: '11px', marginTop: '2px' }}>
+                          {new Date(sale.createdAt).toLocaleString('es-MX')} · {sale.items.reduce((s, i) => s + i.quantity, 0)} producto(s)
+                        </small>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                        <span className={`payment-badge ${sale.paymentMethod}`}>{paymentLabel(sale.paymentMethod)}</span>
+                        <b>{money(sale.total)}</b>
+                        <button
+                          type="button"
+                          className="coffee-primary compact"
+                          onClick={() => { setReceipt(sale); setShowDailySales(false); }}
+                        >
+                          🖨️ Ver ticket
+                        </button>
+                      </div>
+                    </article>
+                  );
+                });
+              })()}
             </div>
           </div>
         </div>
@@ -4731,39 +4811,59 @@ export default function CoffeeOSApp() {
       {preTicketOrder && (
         <div className="modal-backdrop">
           <div className="receipt-modal">
-            <div id="print-pre-ticket">
-              <div className="pre-ticket-header-tag">PRE-TICKET / CONSUMO</div>
-              <TicketLogoHeader settings={ticketSettings} size={28} />
-              <div className="ticket-brand">{ticketSettings.businessName || 'CoffeeOS'}</div>
-              {ticketSettings.address && <p className="ticket-meta">{ticketSettings.address}</p>}
-              <hr />
-              <div className="ticket-line"><span>Mesa</span><b>{preTicketOrder.tableName}</b></div>
-              <div className="ticket-line"><span>Folio</span><b>#{preTicketOrder.folio}</b></div>
-              {preTicketOrder.customerName && <div className="ticket-line"><span>Cliente</span><b>{preTicketOrder.customerName}</b></div>}
-              <div className="ticket-line ticket-meta-small"><span>{new Date(preTicketOrder.createdAt).toLocaleString('es-MX')}</span></div>
-              <hr />
-              <div className="ticket-items">
-                {preTicketOrder.items.map((item) => (
-                  <div key={item.id} className="ticket-item-row">
-                    <div className="ticket-item-desc">
-                      <span>{item.quantity}× {item.productName}</span>
+            <div className="receipt-format-tabs">
+              <button className={ticketFormat === 'thermal' ? 'active' : ''} onClick={() => setTicketFormat('thermal')}>📠 Rollo Térmico (80mm)</button>
+              <button className={ticketFormat === 'sheet' ? 'active' : ''} onClick={() => setTicketFormat('sheet')}>📄 Hoja Normal (Carta)</button>
+            </div>
+            <div id="print-pre-ticket" className={ticketFormat === 'sheet' ? 'ticket-sheet-wrap' : ''}>
+              {ticketFormat === 'sheet' && <div className="sheet-cut-guide">✂ — — — — — — — — — — — — — — ✂</div>}
+              <div className={`ticket-inner ${ticketFormat}`}>
+                <div className="pre-ticket-header-tag">PRE-TICKET / CONSUMO</div>
+                <TicketLogoHeader settings={ticketSettings} size={ticketFormat === 'thermal' ? 28 : 40} />
+                <div className="ticket-brand">{ticketSettings.businessName || 'CoffeeOS'}</div>
+                {ticketSettings.address && <p className="ticket-meta">{ticketSettings.address}</p>}
+                <hr />
+                <div className="ticket-line"><span>Mesa</span><b>{preTicketOrder.tableName}</b></div>
+                <div className="ticket-line"><span>Folio</span><b>#{preTicketOrder.folio}</b></div>
+                <div className="ticket-line ticket-meta-small"><span>Serie: <b>{formatTicketSerial(preTicketOrder.folio, preTicketOrder.createdAt, preTicketOrder.id, 'PRE')}</b></span></div>
+                {preTicketOrder.customerName && <div className="ticket-line"><span>Cliente</span><b>{preTicketOrder.customerName}</b></div>}
+                <div className="ticket-line ticket-meta-small"><span>{new Date(preTicketOrder.createdAt).toLocaleString('es-MX')}</span></div>
+                <hr />
+                <div className="ticket-items">
+                  {preTicketOrder.items.map((item) => (
+                    <div key={item.id} className="ticket-item-block">
+                      <div className="ticket-line">
+                        <span><strong>{item.quantity} × {item.productName}</strong></span>
+                        <b>{money(Number(item.subtotal))}</b>
+                      </div>
                       {item.modifiers.length > 0 && (
                         <div className="ticket-modifiers">{item.modifiers.map((m) => m.name).join(', ')}</div>
                       )}
                     </div>
-                    <b>{money(Number(item.subtotal))}</b>
-                  </div>
-                ))}
+                  ))}
+                </div>
+                <hr />
+                <div className="ticket-line"><span>Subtotal</span><b>{money(Number(preTicketOrder.subtotal))}</b></div>
+                <div className="ticket-total"><span>TOTAL</span><b>{money(Number(preTicketOrder.total))}</b></div>
+                <hr />
+                <p className="ticket-meta" style={{ textAlign: 'center', marginTop: '8px' }}>Precio sujeto a cambio hasta el cobro final</p>
+                <p className="ticket-meta" style={{ textAlign: 'center' }}>¡Gracias por su preferencia!</p>
               </div>
-              <hr />
-              <div className="ticket-line"><span>Subtotal</span><b>{money(Number(preTicketOrder.subtotal))}</b></div>
-              <div className="ticket-total"><span>TOTAL</span><b>{money(Number(preTicketOrder.total))}</b></div>
-              <hr />
-              <p className="ticket-meta" style={{ textAlign: 'center', marginTop: '8px' }}>Precio sujeto a cambio hasta el cobro final</p>
-              <p className="ticket-meta" style={{ textAlign: 'center' }}>¡Gracias por su preferencia!</p>
+              {ticketFormat === 'sheet' && <div className="sheet-cut-guide">✂ — — — — — — — — — — — — — — ✂</div>}
             </div>
             <div className="receipt-actions">
               <button className="coffee-primary" onClick={() => window.print()}>🖨️ Imprimir Pre-Ticket</button>
+              <button
+                type="button"
+                className="coffee-secondary"
+                onClick={() => {
+                  const target = preTicketOrder;
+                  setPreTicketOrder(null);
+                  handleChargeOrder(target);
+                }}
+              >
+                💳 Cobrar Cuenta
+              </button>
               <button className="coffee-link" onClick={() => setPreTicketOrder(null)}>Cerrar</button>
             </div>
           </div>

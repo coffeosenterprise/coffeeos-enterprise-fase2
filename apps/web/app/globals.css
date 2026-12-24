@@ -502,53 +502,111 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
 .alert-summary b { margin-left: 4px; font-size: 14px; }
 
 @media print {
-  body * { visibility: hidden; }
-
-  /* Ticket Rollo Térmico */
-  body:has(#print-ticket) #print-ticket,
-  body:has(#print-ticket) #print-ticket * {
-    visibility: visible;
+  /* Reset modal wrappers so printed tickets/reports are never clipped or offset */
+  body:has(#print-ticket) .coffee-sidebar,
+  body:has(#print-ticket) .coffee-topbar,
+  body:has(#print-ticket) .coffee-content,
+  body:has(#print-ticket) .receipt-format-tabs,
+  body:has(#print-ticket) .receipt-actions,
+  body:has(#print-ticket) .modal-close,
+  body:has(#print-ticket) .notice,
+  body:has(#print-pre-ticket) .coffee-sidebar,
+  body:has(#print-pre-ticket) .coffee-topbar,
+  body:has(#print-pre-ticket) .coffee-content,
+  body:has(#print-pre-ticket) .receipt-format-tabs,
+  body:has(#print-pre-ticket) .receipt-actions,
+  body:has(#print-pre-ticket) .modal-close,
+  body:has(#print-pre-ticket) .notice,
+  body:has(#print-corte-z) .coffee-sidebar,
+  body:has(#print-corte-z) .coffee-topbar,
+  body:has(#print-corte-z) .coffee-content,
+  body:has(#print-corte-z) .receipt-actions,
+  body:has(#print-corte-z) .modal-close,
+  body:has(#print-corte-z) .notice {
+    display: none !important;
   }
-  body:has(#print-ticket) #print-ticket {
-    position: absolute;
-    left: 0;
-    top: 0;
+
+  body:has(#print-ticket) .coffee-shell,
+  body:has(#print-pre-ticket) .coffee-shell,
+  body:has(#print-corte-z) .coffee-shell {
+    display: block !important;
+    background: #fff !important;
+  }
+
+  body:has(#print-ticket) .coffee-main,
+  body:has(#print-pre-ticket) .coffee-main,
+  body:has(#print-corte-z) .coffee-main {
+    display: block !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  body:has(#print-ticket) .modal-backdrop,
+  body:has(#print-pre-ticket) .modal-backdrop,
+  body:has(#print-corte-z) .modal-backdrop {
+    position: static !important;
+    display: block !important;
+    background: transparent !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  body:has(#print-ticket) .receipt-modal,
+  body:has(#print-pre-ticket) .receipt-modal,
+  body:has(#print-corte-z) .receipt-modal {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    color: #000 !important;
+  }
+
+  /* Ticket y Pre-Ticket Rollo Térmico (80mm) */
+  #print-ticket,
+  #print-pre-ticket,
+  #print-corte-z {
+    position: static !important;
     width: 80mm;
+    margin: 0;
     padding: 3mm;
-    color: #000;
-    background: #fff;
+    color: #000 !important;
+    background: #fff !important;
   }
 
-  /* Ticket Hoja Normal Carta */
-  body:has(#print-ticket.ticket-sheet-wrap) #print-ticket {
-    position: absolute;
-    left: 50%;
-    top: 15mm;
-    transform: translateX(-50%);
-    width: 80mm;
-    padding: 6mm;
-    color: #000;
-    background: #fff;
-    border: 1px dashed #777;
-    box-shadow: none;
+  /* Ticket y Pre-Ticket Hoja Normal (Carta) */
+  #print-ticket.ticket-sheet-wrap,
+  #print-pre-ticket.ticket-sheet-wrap {
+    width: 100% !important;
+    max-width: 170mm !important;
+    margin: 8mm auto !important;
+    padding: 12mm !important;
+    color: #000 !important;
+    background: #fff !important;
+    border: 1px dashed #64748b !important;
+    box-shadow: none !important;
+    font-size: 13px !important;
   }
 
-  /* Corte Z impreso */
-  body:has(#print-corte-z) #print-corte-z,
-  body:has(#print-corte-z) #print-corte-z * {
-    visibility: visible;
+  #print-ticket.ticket-sheet-wrap .ticket-brand,
+  #print-pre-ticket.ticket-sheet-wrap .ticket-brand {
+    font-size: 20px !important;
   }
-  body:has(#print-corte-z) #print-corte-z {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 80mm;
-    padding: 4mm;
-    color: #000;
-    background: #fff;
+
+  #print-ticket.ticket-sheet-wrap .ticket-line,
+  #print-pre-ticket.ticket-sheet-wrap .ticket-line {
+    font-size: 13px !important;
+    padding: 3px 0;
   }
 
   /* Reporte de Inventario impreso */
+  body:has(#print-inventory-report) * { visibility: hidden; }
   body:has(#print-inventory-report) #print-inventory-report,
   body:has(#print-inventory-report) #print-inventory-report * {
     visibility: visible;
@@ -568,6 +626,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
   body:has(.reports-page) .coffee-sidebar,
   body:has(.reports-page) .coffee-topbar,
   body:has(.reports-page) .report-filters,
+  body:has(.reports-page) .report-presets,
+  body:has(.reports-page) .report-period-tabs,
+  body:has(.reports-page) .ticket-search-bar,
   body:has(.reports-page) .modal-backdrop,
   body:has(.reports-page) .coffee-link,
   body:has(.reports-page) button,
@@ -1222,27 +1283,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
   background: var(--green-soft);
 }
 
-/* Impresión de Pre-Ticket */
-@media print {
-  body:has(#print-pre-ticket) * {
-    visibility: hidden;
-  }
-  body:has(#print-pre-ticket) #print-pre-ticket,
-  body:has(#print-pre-ticket) #print-pre-ticket * {
-    visibility: visible;
-  }
-  body:has(#print-pre-ticket) #print-pre-ticket {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 80mm;
-    margin: 0;
-    padding: 2mm 3mm;
-    background: #fff;
-    color: #000;
-  }
-}
-
+/* Impresión de Pre-Ticket (unificada con @media print principal) */
 .pre-ticket-header-tag {
   text-align: center;
   font-size: 11px;
@@ -1395,4 +1436,33 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.ticket-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.ticket-search-bar .pos-search-input {
+  flex: 1;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.ticket-serial-pill {
+  display: inline-block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--green-soft);
+  color: var(--green);
+  letter-spacing: 0.3px;
 }

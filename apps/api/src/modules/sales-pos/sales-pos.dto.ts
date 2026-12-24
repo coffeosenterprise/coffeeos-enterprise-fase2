@@ -134,8 +134,9 @@ export class UpdateOrderDto {
 }
 
 export class ChargeOrderDto {
+  @IsOptional()
   @IsUUID()
-  terminalId!: string;
+  terminalId?: string;
 
   @IsUUID()
   cashSessionId!: string;
