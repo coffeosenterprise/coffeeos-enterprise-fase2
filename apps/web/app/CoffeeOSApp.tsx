@@ -194,6 +194,7 @@ interface TicketSettings {
   showTax: boolean;
   taxRate: number;
   taxIncluded: boolean;
+  taxConfigured?: boolean;
 }
 
 const DEFAULT_TICKET_SETTINGS: TicketSettings = {
@@ -209,6 +210,7 @@ const DEFAULT_TICKET_SETTINGS: TicketSettings = {
   showTax: true,
   taxRate: 16,
   taxIncluded: true,
+  taxConfigured: true,
 };
 interface SalesSummary {
   saleCount: number;
@@ -613,6 +615,8 @@ export default function CoffeeOSApp() {
   const [discountType, setDiscountType] = useState<'percent' | 'amount'>('percent');
   const [discountValue, setDiscountValue] = useState('');
   const [discountReason, setDiscountReason] = useState('');
+  const [showDiscountModal, setShowDiscountModal] = useState(false);
+  const [showCourtesyModal, setShowCourtesyModal] = useState(false);
   const [recipeRows, setRecipeRows] = useState<RecipeRow[]>([{ ingredientId: '', quantity: 1 }]);
   const [modifierGroups, setModifierGroups] = useState([blankModifierGroup()]);
   const [editingStock, setEditingStock] = useState<Stock | null>(null);
@@ -678,14 +682,20 @@ export default function CoffeeOSApp() {
       const saved = localStorage.getItem('coffeeos_ticket_settings');
       if (saved) {
         const parsed = JSON.parse(saved);
-        setTicketSettings((prev) => ({ ...prev, ...parsed }));
+        setTicketSettings((prev) => ({
+          ...prev,
+          ...parsed,
+          showTax: parsed.taxConfigured ? Boolean(parsed.showTax) : true,
+          taxRate: parsed.taxRate ?? 16,
+          taxIncluded: parsed.taxIncluded ?? true,
+        }));
         if (parsed.defaultFormat) setTicketFormat(parsed.defaultFormat);
       }
     } catch {}
   }, []);
 
   function saveTicketSettings(updated: Partial<TicketSettings>) {
-    const next = { ...ticketSettings, ...updated };
+    const next = { ...ticketSettings, ...updated, taxConfigured: true };
     setTicketSettings(next);
     try {
       localStorage.setItem('coffeeos_ticket_settings', JSON.stringify(next));
@@ -2388,7 +2398,117 @@ export default function CoffeeOSApp() {
             )}
           </div>
         </section>
-      </main>
+        {/* ── MODAL: DESCUENTO ────────────────────────────────── */}
+      {showDiscountModal && (
+        <div className="modal-backdrop">
+          <div className="modifier-modal coffee-form" style={{ maxWidth: '420px' }}>
+            <button type="button" className="modal-close" onClick={() => setShowDiscountModal(false)}>×</button>
+            <small>APLICAR DESCUENTO</small>
+            <h2>Descuento a la venta</h2>
+            <p>Elige un porcentaje rápido o ingresa un monto específico.</p>
+            <div className="table-quick-chips" style={{ marginBottom: '10px' }}>
+              {[5, 10, 15, 20, 50].map((pct) => (
+                <button
+                  key={pct}
+                  type="button"
+                  className={`table-quick-chip${discountType === 'percent' && Number(discountValue) === pct ? ' selected' : ''}`}
+                  onClick={() => {
+                    setDiscountType('percent');
+                    setDiscountValue(String(pct));
+                  }}
+                >
+                  {pct}%
+                </button>
+              ))}
+            </div>
+            <div className="form-row">
+              <label>
+                Tipo
+                <select value={discountType} onChange={(e) => setDiscountType(e.target.value as 'percent' | 'amount')}>
+                  <option value="percent">Porcentaje (%)</option>
+                  <option value="amount">Monto fijo ($)</option>
+                </select>
+              </label>
+              <label>
+                Valor
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={discountValue}
+                  onChange={(e) => setDiscountValue(e.target.value)}
+                  placeholder={discountType === 'percent' ? 'Ej. 10' : 'Ej. 25.00'}
+                />
+              </label>
+            </div>
+            <label>
+              Motivo (opcional)
+              <input
+                type="text"
+                value={discountReason}
+                onChange={(e) => setDiscountReason(e.target.value)}
+                placeholder="Ej. Cliente frecuente, Promoción..."
+              />
+            </label>
+            <div style={{ display: 'flex', gap: '10px', marginTop: '14px' }}>
+              <button
+                type="button"
+                className="coffee-link"
+                onClick={() => {
+                  setDiscountValue('');
+                  setDiscountReason('');
+                  setShowDiscountModal(false);
+                }}
+              >
+                Quitar descuento
+              </button>
+              <button
+                type="button"
+                className="coffee-primary"
+                onClick={() => setShowDiscountModal(false)}
+              >
+                Aplicar ({cartDiscountAmount > 0 ? `−${money(cartDiscountAmount)}` : '$0.00'})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── MODAL: REGALO / CORTESÍA ────────────────────────── */}
+      {showCourtesyModal && (
+        <div className="modal-backdrop">
+          <div className="modifier-modal coffee-form" style={{ maxWidth: '460px' }}>
+            <button type="button" className="modal-close" onClick={() => setShowCourtesyModal(false)}>×</button>
+            <small>REGALOS Y CORTESÍAS</small>
+            <h2>Marcar producto sin cobro ($0.00)</h2>
+            <p>Los productos marcados como regalo no se cobran en el ticket, pero sí descuentan inventario.</p>
+            <div className="report-list" style={{ margin: '10px 0 14px', maxHeight: '260px', overflowY: 'auto' }}>
+              {cart.map((line) => (
+                <article key={line.key} style={{ cursor: 'pointer' }} onClick={() =>
+                  setCart((lines) =>
+                    lines.map((i) => i.key === line.key ? { ...i, isCourtesy: !i.isCourtesy } : i),
+                  )
+                }>
+                  <div>
+                    <strong>{line.quantity} × {line.product.name}</strong>
+                    <small>{line.isCourtesy ? '🎁 Marcado como regalo ($0.00)' : `Precio normal: ${money((Number(line.product.price) + line.options.reduce((s, o) => s + Number(o.priceDelta), 0)) * line.quantity)}`}</small>
+                  </div>
+                  <button
+                    type="button"
+                    className={`table-quick-chip${line.isCourtesy ? ' selected' : ''}`}
+                  >
+                    {line.isCourtesy ? '✓ Regalo' : 'Hacer regalo'}
+                  </button>
+                </article>
+              ))}
+            </div>
+            <button type="button" className="coffee-primary" onClick={() => setShowCourtesyModal(false)}>
+              Listo
+            </button>
+          </div>
+        </div>
+      )}
+    </main>
     );
   }
 
@@ -4383,32 +4503,16 @@ export default function CoffeeOSApp() {
                           <div className="cart-item-header">
                             <strong>
                               {line.product.name}
-                              {line.isCourtesy && <span className="courtesy-badge">🎁 Cortesía</span>}
+                              {line.isCourtesy && <span className="courtesy-badge">🎁 Regalo</span>}
                             </strong>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                              <button
-                                type="button"
-                                className={`courtesy-toggle-btn${line.isCourtesy ? ' active' : ''}`}
-                                title={line.isCourtesy ? 'Quitar cortesía' : 'Marcar como regalo / cortesía ($0)'}
-                                onClick={() =>
-                                  setCart((lines) =>
-                                    lines.map((i) =>
-                                      i.key === line.key ? { ...i, isCourtesy: !i.isCourtesy } : i,
-                                    ),
-                                  )
-                                }
-                              >
-                                🎁
-                              </button>
-                              <button
-                                type="button"
-                                className="cart-item-remove-btn"
-                                title="Quitar producto"
-                                onClick={() => setCart((lines) => lines.filter((i) => i.key !== line.key))}
-                              >
-                                ×
-                              </button>
-                            </div>
+                            <button
+                              type="button"
+                              className="cart-item-remove-btn"
+                              title="Quitar producto"
+                              onClick={() => setCart((lines) => lines.filter((i) => i.key !== line.key))}
+                            >
+                              ×
+                            </button>
                           </div>
                           {line.options.length > 0 && (
                             <small className="cart-item-modifiers">
@@ -4418,7 +4522,7 @@ export default function CoffeeOSApp() {
                           <div className="cart-item-pricing">
                             <span>
                               {line.isCourtesy ? (
-                                <>Regalo / Cortesía (sí descuenta inventario)</>
+                                <>Cortesía sin costo</>
                               ) : extras > 0 ? (
                                 <>Base {money(basePrice)} + Ext. {money(extras)} ({money(unitPrice)} c/u)</>
                               ) : (
@@ -4473,43 +4577,25 @@ export default function CoffeeOSApp() {
                 </div>
 
                 {cart.length > 0 && (
-                  <div className="cart-discount-box">
-                    <div className="cart-discount-row">
-                      <select
-                        value={discountType}
-                        onChange={(e) => setDiscountType(e.target.value as 'percent' | 'amount')}
-                        aria-label="Tipo de descuento"
-                      >
-                        <option value="percent">% Desc.</option>
-                        <option value="amount">$ Desc.</option>
-                      </select>
-                      <input
-                        type="number"
-                        min="0"
-                        step="any"
-                        placeholder={discountType === 'percent' ? '0%' : '$0.00'}
-                        value={discountValue}
-                        onChange={(e) => setDiscountValue(e.target.value)}
-                      />
-                      {discountValue && (
-                        <button
-                          type="button"
-                          className="coffee-link compact"
-                          onClick={() => { setDiscountValue(''); setDiscountReason(''); }}
-                        >
-                          ×
-                        </button>
-                      )}
-                    </div>
-                    {numericDiscountInput > 0 && (
-                      <input
-                        type="text"
-                        className="cart-discount-reason"
-                        placeholder="Motivo del descuento (opcional)..."
-                        value={discountReason}
-                        onChange={(e) => setDiscountReason(e.target.value)}
-                      />
-                    )}
+                  <div className="cart-promo-bar">
+                    <button
+                      type="button"
+                      className={`table-quick-chip${cartDiscountAmount > 0 ? ' selected' : ''}`}
+                      onClick={() => setShowDiscountModal(true)}
+                    >
+                      🏷️ {cartDiscountAmount > 0
+                        ? `Desc. −${money(cartDiscountAmount)}`
+                        : 'Descuento'}
+                    </button>
+                    <button
+                      type="button"
+                      className={`table-quick-chip${cart.some((l) => l.isCourtesy) ? ' selected' : ''}`}
+                      onClick={() => setShowCourtesyModal(true)}
+                    >
+                      🎁 {cart.some((l) => l.isCourtesy)
+                        ? `Regalo (${cart.filter((l) => l.isCourtesy).length})`
+                        : 'Regalo / Cortesía'}
+                    </button>
                   </div>
                 )}
 
@@ -4773,23 +4859,44 @@ export default function CoffeeOSApp() {
                   </div>
                 ))}
                 <hr />
-                <div className="ticket-line">
-                  <span>{Number(receipt.taxRate ?? 0) > 0 ? 'Subtotal (sin IVA)' : 'Subtotal'}</span>
-                  <b>{money(receipt.subtotal)}</b>
-                </div>
-                {Number(receipt.discountAmount ?? 0) > 0 && (
-                  <div className="ticket-line">
-                    <span>Descuento{receipt.discountReason ? ` (${receipt.discountReason})` : ''}</span>
-                    <b>−{money(receipt.discountAmount!)}</b>
-                  </div>
-                )}
-                {Number(receipt.taxRate ?? 0) > 0 && (
-                  <div className="ticket-line">
-                    <span>IVA ({Number(receipt.taxRate).toFixed(0)}%)</span>
-                    <b>{money(receipt.taxAmount ?? 0)}</b>
-                  </div>
-                )}
-                <div className="ticket-total"><span>TOTAL</span><b>{money(receipt.total)}</b></div>
+                {(() => {
+                  const storedRate = Number(receipt.taxRate ?? 0);
+                  const displayRate = storedRate > 0 ? storedRate : activeTaxRate;
+                  const totalNum = Number(receipt.total);
+                  const displaySubtotal =
+                    storedRate > 0
+                      ? Number(receipt.subtotal)
+                      : displayRate > 0
+                        ? Number((totalNum / (1 + displayRate / 100)).toFixed(2))
+                        : Number(receipt.subtotal);
+                  const displayTax =
+                    storedRate > 0
+                      ? Number(receipt.taxAmount ?? 0)
+                      : displayRate > 0
+                        ? Number((totalNum - displaySubtotal).toFixed(2))
+                        : 0;
+                  return (
+                    <>
+                      <div className="ticket-line">
+                        <span>{displayRate > 0 ? 'Subtotal (sin IVA)' : 'Subtotal'}</span>
+                        <b>{money(displaySubtotal)}</b>
+                      </div>
+                      {Number(receipt.discountAmount ?? 0) > 0 && (
+                        <div className="ticket-line">
+                          <span>Descuento{receipt.discountReason ? ` (${receipt.discountReason})` : ''}</span>
+                          <b>−{money(receipt.discountAmount!)}</b>
+                        </div>
+                      )}
+                      {displayRate > 0 && (
+                        <div className="ticket-line">
+                          <span>IVA ({displayRate.toFixed(0)}%)</span>
+                          <b>{money(displayTax)}</b>
+                        </div>
+                      )}
+                      <div className="ticket-total"><span>TOTAL</span><b>{money(receipt.total)}</b></div>
+                    </>
+                  );
+                })()}
                 <div className="ticket-line"><span>Método de pago</span><b>{paymentLabel(receipt.paymentMethod)}</b></div>
                 {receipt.paymentMethod === 'cash' && (
                   <>
@@ -5025,8 +5132,20 @@ export default function CoffeeOSApp() {
                   ))}
                 </div>
                 <hr />
-                <div className="ticket-line"><span>Subtotal</span><b>{money(Number(preTicketOrder.subtotal))}</b></div>
-                <div className="ticket-total"><span>TOTAL</span><b>{money(Number(preTicketOrder.total))}</b></div>
+                {(() => {
+                  const preTotal = Number(preTicketOrder.total);
+                  const preSub = activeTaxRate > 0 ? Number((preTotal / (1 + activeTaxRate / 100)).toFixed(2)) : preTotal;
+                  const preTax = activeTaxRate > 0 ? Number((preTotal - preSub).toFixed(2)) : 0;
+                  return (
+                    <>
+                      <div className="ticket-line"><span>{activeTaxRate > 0 ? 'Subtotal (sin IVA)' : 'Subtotal'}</span><b>{money(preSub)}</b></div>
+                      {activeTaxRate > 0 && (
+                        <div className="ticket-line"><span>IVA ({activeTaxRate.toFixed(0)}%)</span><b>{money(preTax)}</b></div>
+                      )}
+                      <div className="ticket-total"><span>TOTAL</span><b>{money(preTotal)}</b></div>
+                    </>
+                  );
+                })()}
                 <hr />
                 <p className="ticket-meta" style={{ textAlign: 'center', marginTop: '8px' }}>Precio sujeto a cambio hasta el cobro final</p>
                 <p className="ticket-meta" style={{ textAlign: 'center' }}>¡Gracias por su preferencia!</p>
@@ -5048,6 +5167,116 @@ export default function CoffeeOSApp() {
               </button>
               <button className="coffee-link" onClick={() => setPreTicketOrder(null)}>Cerrar</button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* ── MODAL: DESCUENTO ────────────────────────────────── */}
+      {showDiscountModal && (
+        <div className="modal-backdrop">
+          <div className="modifier-modal coffee-form" style={{ maxWidth: '420px' }}>
+            <button type="button" className="modal-close" onClick={() => setShowDiscountModal(false)}>×</button>
+            <small>APLICAR DESCUENTO</small>
+            <h2>Descuento a la venta</h2>
+            <p>Elige un porcentaje rápido o ingresa un monto específico.</p>
+            <div className="table-quick-chips" style={{ marginBottom: '10px' }}>
+              {[5, 10, 15, 20, 50].map((pct) => (
+                <button
+                  key={pct}
+                  type="button"
+                  className={`table-quick-chip${discountType === 'percent' && Number(discountValue) === pct ? ' selected' : ''}`}
+                  onClick={() => {
+                    setDiscountType('percent');
+                    setDiscountValue(String(pct));
+                  }}
+                >
+                  {pct}%
+                </button>
+              ))}
+            </div>
+            <div className="form-row">
+              <label>
+                Tipo
+                <select value={discountType} onChange={(e) => setDiscountType(e.target.value as 'percent' | 'amount')}>
+                  <option value="percent">Porcentaje (%)</option>
+                  <option value="amount">Monto fijo ($)</option>
+                </select>
+              </label>
+              <label>
+                Valor
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={discountValue}
+                  onChange={(e) => setDiscountValue(e.target.value)}
+                  placeholder={discountType === 'percent' ? 'Ej. 10' : 'Ej. 25.00'}
+                />
+              </label>
+            </div>
+            <label>
+              Motivo (opcional)
+              <input
+                type="text"
+                value={discountReason}
+                onChange={(e) => setDiscountReason(e.target.value)}
+                placeholder="Ej. Cliente frecuente, Promoción..."
+              />
+            </label>
+            <div style={{ display: 'flex', gap: '10px', marginTop: '14px' }}>
+              <button
+                type="button"
+                className="coffee-link"
+                onClick={() => {
+                  setDiscountValue('');
+                  setDiscountReason('');
+                  setShowDiscountModal(false);
+                }}
+              >
+                Quitar descuento
+              </button>
+              <button
+                type="button"
+                className="coffee-primary"
+                onClick={() => setShowDiscountModal(false)}
+              >
+                Aplicar ({cartDiscountAmount > 0 ? `−${money(cartDiscountAmount)}` : '$0.00'})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── MODAL: REGALO / CORTESÍA ────────────────────────── */}
+      {showCourtesyModal && (
+        <div className="modal-backdrop">
+          <div className="modifier-modal coffee-form" style={{ maxWidth: '460px' }}>
+            <button type="button" className="modal-close" onClick={() => setShowCourtesyModal(false)}>×</button>
+            <small>REGALOS Y CORTESÍAS</small>
+            <h2>Marcar producto sin cobro ($0.00)</h2>
+            <p>Los productos marcados como regalo no se cobran en el ticket, pero sí descuentan inventario.</p>
+            <div className="report-list" style={{ margin: '10px 0 14px', maxHeight: '260px', overflowY: 'auto' }}>
+              {cart.map((line) => (
+                <article key={line.key} style={{ cursor: 'pointer' }} onClick={() =>
+                  setCart((lines) =>
+                    lines.map((i) => i.key === line.key ? { ...i, isCourtesy: !i.isCourtesy } : i),
+                  )
+                }>
+                  <div>
+                    <strong>{line.quantity} × {line.product.name}</strong>
+                    <small>{line.isCourtesy ? '🎁 Marcado como regalo ($0.00)' : `Precio normal: ${money((Number(line.product.price) + line.options.reduce((s, o) => s + Number(o.priceDelta), 0)) * line.quantity)}`}</small>
+                  </div>
+                  <button
+                    type="button"
+                    className={`table-quick-chip${line.isCourtesy ? ' selected' : ''}`}
+                  >
+                    {line.isCourtesy ? '✓ Regalo' : 'Hacer regalo'}
+                  </button>
+                </article>
+              ))}
+            </div>
+            <button type="button" className="coffee-primary" onClick={() => setShowCourtesyModal(false)}>
+              Listo
+            </button>
           </div>
         </div>
       )}

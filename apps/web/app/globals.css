@@ -1540,3 +1540,15 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
 .cart-subtotal-row.discount {
   color: #d97706;
 }
+
+.cart-promo-bar {
+  display: flex;
+  gap: 8px;
+  padding: 8px 16px 0;
+}
+
+.cart-promo-bar .table-quick-chip {
+  flex: 1;
+  text-align: center;
+  padding: 7px 10px;
+}
