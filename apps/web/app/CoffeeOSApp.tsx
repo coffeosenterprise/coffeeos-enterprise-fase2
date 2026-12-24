@@ -109,12 +109,18 @@ interface CartLine {
   product: Product;
   quantity: number;
   options: ModifierOption[];
+  isCourtesy?: boolean;
 }
 interface Receipt {
   id: string;
   folio: number;
   total: string;
   subtotal: string;
+  discountAmount?: string;
+  discountReason?: string | null;
+  taxRate?: string;
+  taxAmount?: string;
+  taxIncluded?: boolean;
   cashReceived: string;
   changeAmount: string;
   paymentMethod: 'cash' | 'card' | 'transfer';
@@ -126,6 +132,8 @@ interface Receipt {
     productName: string;
     quantity: number;
     unitPrice: string;
+    isCourtesy?: boolean;
+    discountAmount?: string;
     subtotal: string;
     modifiers: { id: string; name: string; priceDelta: string }[];
   }[];
@@ -149,6 +157,7 @@ interface OrderItem {
   productName: string;
   unitPrice: string | number;
   quantity: number;
+  isCourtesy?: boolean;
   subtotal: string | number;
   notes?: string;
   modifiers: OrderItemModifier[];
@@ -184,6 +193,7 @@ interface TicketSettings {
   currency: string;
   showTax: boolean;
   taxRate: number;
+  taxIncluded: boolean;
 }
 
 const DEFAULT_TICKET_SETTINGS: TicketSettings = {
@@ -196,8 +206,9 @@ const DEFAULT_TICKET_SETTINGS: TicketSettings = {
   logoType: 'default',
   logoUrl: '',
   currency: '$',
-  showTax: false,
+  showTax: true,
   taxRate: 16,
+  taxIncluded: true,
 };
 interface SalesSummary {
   saleCount: number;
@@ -599,6 +610,9 @@ export default function CoffeeOSApp() {
   const [reportPreset, setReportPreset] = useState<string>('30d');
   const [ticketSearch, setTicketSearch] = useState('');
   const [dailySalesSearch, setDailySalesSearch] = useState('');
+  const [discountType, setDiscountType] = useState<'percent' | 'amount'>('percent');
+  const [discountValue, setDiscountValue] = useState('');
+  const [discountReason, setDiscountReason] = useState('');
   const [recipeRows, setRecipeRows] = useState<RecipeRow[]>([{ ingredientId: '', quantity: 1 }]);
   const [modifierGroups, setModifierGroups] = useState([blankModifierGroup()]);
   const [editingStock, setEditingStock] = useState<Stock | null>(null);
@@ -1949,12 +1963,40 @@ export default function CoffeeOSApp() {
     setSelectedProduct(null);
   }
 
-  const cartTotal = orderToCharge
+  const cartItemsSubtotal = orderToCharge
     ? Number(orderToCharge.total)
     : cart.reduce((sum, line) => {
+        if (line.isCourtesy) return sum;
         const extras = line.options.reduce((optionSum, option) => optionSum + Number(option.priceDelta), 0);
         return sum + (Number(line.product.price) + extras) * line.quantity;
       }, 0);
+
+  const numericDiscountInput = Math.max(0, Number(discountValue) || 0);
+  const cartDiscountAmount =
+    numericDiscountInput > 0 && cartItemsSubtotal > 0
+      ? discountType === 'percent'
+        ? Math.min(cartItemsSubtotal, Number(((cartItemsSubtotal * Math.min(100, numericDiscountInput)) / 100).toFixed(2)))
+        : Math.min(cartItemsSubtotal, Number(numericDiscountInput.toFixed(2)))
+      : 0;
+  const cartNetAfterDiscount = Math.max(0, Number((cartItemsSubtotal - cartDiscountAmount).toFixed(2)));
+  const activeTaxRate = ticketSettings.showTax ? Math.min(100, Math.max(0, Number(ticketSettings.taxRate ?? 16))) : 0;
+  const activeTaxIncluded = ticketSettings.taxIncluded ?? true;
+  const cartSubtotalBeforeTax =
+    activeTaxRate > 0
+      ? activeTaxIncluded
+        ? Number((cartNetAfterDiscount / (1 + activeTaxRate / 100)).toFixed(2))
+        : cartNetAfterDiscount
+      : cartNetAfterDiscount;
+  const cartTaxAmount =
+    activeTaxRate > 0
+      ? activeTaxIncluded
+        ? Number((cartNetAfterDiscount - cartSubtotalBeforeTax).toFixed(2))
+        : Number(((cartSubtotalBeforeTax * activeTaxRate) / 100).toFixed(2))
+      : 0;
+  const cartTotal =
+    activeTaxRate > 0 && !activeTaxIncluded
+      ? Number((cartSubtotalBeforeTax + cartTaxAmount).toFixed(2))
+      : cartNetAfterDiscount;
 
 
   function beginPayment() {
@@ -1987,6 +2029,11 @@ export default function CoffeeOSApp() {
               cashSessionId: cashSession.id,
               paymentMethod,
               cashReceived: paymentMethod === 'cash' ? Number(cashReceived) : 0,
+              discountType: cartDiscountAmount > 0 ? discountType : undefined,
+              discountValue: cartDiscountAmount > 0 ? numericDiscountInput : undefined,
+              discountReason: discountReason.trim() || undefined,
+              taxRate: activeTaxRate,
+              taxIncluded: activeTaxIncluded,
             }),
           },
         );
@@ -2004,9 +2051,15 @@ export default function CoffeeOSApp() {
             cashSessionId: cashSession.id,
             paymentMethod,
             cashReceived: paymentMethod === 'cash' ? Number(cashReceived) : 0,
+            discountType: cartDiscountAmount > 0 ? discountType : undefined,
+            discountValue: cartDiscountAmount > 0 ? numericDiscountInput : undefined,
+            discountReason: discountReason.trim() || undefined,
+            taxRate: activeTaxRate,
+            taxIncluded: activeTaxIncluded,
             items: cart.map((line) => ({
               productId: line.product.id,
               quantity: line.quantity,
+              isCourtesy: Boolean(line.isCourtesy),
               modifierOptionIds: line.options.map((option) => option.id),
             })),
           }),
@@ -2015,6 +2068,8 @@ export default function CoffeeOSApp() {
       setReceipt(sale);
       setPaymentOpen(false);
       setCart([]);
+      setDiscountValue('');
+      setDiscountReason('');
       setCashReceived('');
       setPaymentMethod('cash');
       await loadStocks();
@@ -2038,6 +2093,7 @@ export default function CoffeeOSApp() {
         product,
         quantity: item.quantity,
         options: opts,
+        isCourtesy: Boolean(item.isCourtesy),
       } as CartLine;
     }).filter(Boolean) as CartLine[];
     setCart(lines);
@@ -2058,6 +2114,7 @@ export default function CoffeeOSApp() {
             items: cart.map((line) => ({
               productId: line.product.id,
               quantity: line.quantity,
+              isCourtesy: Boolean(line.isCourtesy),
               modifierOptionIds: line.options.map((o) => o.id),
             })),
           }),
@@ -2093,6 +2150,7 @@ export default function CoffeeOSApp() {
           items: cart.map((line) => ({
             productId: line.product.id,
             quantity: line.quantity,
+            isCourtesy: Boolean(line.isCourtesy),
             modifierOptionIds: line.options.map((o) => o.id),
           })),
         }),
@@ -2470,6 +2528,9 @@ export default function CoffeeOSApp() {
                         defaultFormat: form.get('defaultFormat') as 'thermal' | 'sheet',
                         logoType: form.get('logoType') as 'default' | 'custom' | 'text',
                         logoUrl: String(form.get('logoUrl') || ''),
+                        showTax: form.get('showTax') === 'on',
+                        taxRate: Number(form.get('taxRate') ?? 16),
+                        taxIncluded: form.get('taxIncluded') !== 'extra',
                       });
                     }}
                   >
@@ -2563,6 +2624,35 @@ export default function CoffeeOSApp() {
                         <option value="sheet">📄 Hoja Normal (Carta / A4 para pruebas)</option>
                       </select>
                       <small>En la ventana del ticket podrás alternar entre rollo térmico y hoja carta en cualquier momento.</small>
+                    </label>
+                    <div className="form-row">
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', flexDirection: 'row' }}>
+                        <input
+                          type="checkbox"
+                          name="showTax"
+                          defaultChecked={ticketSettings.showTax}
+                          style={{ width: 'auto' }}
+                        />
+                        <span>Desglosar IVA en tickets</span>
+                      </label>
+                      <label>
+                        Porcentaje de IVA (%)
+                        <input
+                          name="taxRate"
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.5"
+                          defaultValue={ticketSettings.taxRate ?? 16}
+                        />
+                      </label>
+                    </div>
+                    <label>
+                      Cálculo del IVA
+                      <select name="taxIncluded" defaultValue={ticketSettings.taxIncluded === false ? 'extra' : 'included'}>
+                        <option value="included">Incluido en los precios (desglosar del total)</option>
+                        <option value="extra">Más IVA (sumar al subtotal)</option>
+                      </select>
                     </label>
                     <button className="coffee-primary" disabled={busy}>
                       Guardar configuración del ticket
@@ -4286,20 +4376,39 @@ export default function CoffeeOSApp() {
                     const basePrice = Number(line.product.price);
                     const extras = line.options.reduce((sum, opt) => sum + Number(opt.priceDelta), 0);
                     const unitPrice = basePrice + extras;
-                    const lineSubtotal = unitPrice * line.quantity;
+                    const lineSubtotal = line.isCourtesy ? 0 : unitPrice * line.quantity;
                     return (
-                      <article key={line.key} className="cart-item-row">
+                      <article key={line.key} className={`cart-item-row${line.isCourtesy ? ' is-courtesy' : ''}`}>
                         <div className="cart-item-info">
                           <div className="cart-item-header">
-                            <strong>{line.product.name}</strong>
-                            <button
-                              type="button"
-                              className="cart-item-remove-btn"
-                              title="Quitar producto"
-                              onClick={() => setCart((lines) => lines.filter((i) => i.key !== line.key))}
-                            >
-                              ×
-                            </button>
+                            <strong>
+                              {line.product.name}
+                              {line.isCourtesy && <span className="courtesy-badge">🎁 Cortesía</span>}
+                            </strong>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                              <button
+                                type="button"
+                                className={`courtesy-toggle-btn${line.isCourtesy ? ' active' : ''}`}
+                                title={line.isCourtesy ? 'Quitar cortesía' : 'Marcar como regalo / cortesía ($0)'}
+                                onClick={() =>
+                                  setCart((lines) =>
+                                    lines.map((i) =>
+                                      i.key === line.key ? { ...i, isCourtesy: !i.isCourtesy } : i,
+                                    ),
+                                  )
+                                }
+                              >
+                                🎁
+                              </button>
+                              <button
+                                type="button"
+                                className="cart-item-remove-btn"
+                                title="Quitar producto"
+                                onClick={() => setCart((lines) => lines.filter((i) => i.key !== line.key))}
+                              >
+                                ×
+                              </button>
+                            </div>
                           </div>
                           {line.options.length > 0 && (
                             <small className="cart-item-modifiers">
@@ -4308,7 +4417,9 @@ export default function CoffeeOSApp() {
                           )}
                           <div className="cart-item-pricing">
                             <span>
-                              {extras > 0 ? (
+                              {line.isCourtesy ? (
+                                <>Regalo / Cortesía (sí descuenta inventario)</>
+                              ) : extras > 0 ? (
                                 <>Base {money(basePrice)} + Ext. {money(extras)} ({money(unitPrice)} c/u)</>
                               ) : (
                                 <>{money(unitPrice)} c/u</>
@@ -4361,11 +4472,64 @@ export default function CoffeeOSApp() {
                   )}
                 </div>
 
+                {cart.length > 0 && (
+                  <div className="cart-discount-box">
+                    <div className="cart-discount-row">
+                      <select
+                        value={discountType}
+                        onChange={(e) => setDiscountType(e.target.value as 'percent' | 'amount')}
+                        aria-label="Tipo de descuento"
+                      >
+                        <option value="percent">% Desc.</option>
+                        <option value="amount">$ Desc.</option>
+                      </select>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        placeholder={discountType === 'percent' ? '0%' : '$0.00'}
+                        value={discountValue}
+                        onChange={(e) => setDiscountValue(e.target.value)}
+                      />
+                      {discountValue && (
+                        <button
+                          type="button"
+                          className="coffee-link compact"
+                          onClick={() => { setDiscountValue(''); setDiscountReason(''); }}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                    {numericDiscountInput > 0 && (
+                      <input
+                        type="text"
+                        className="cart-discount-reason"
+                        placeholder="Motivo del descuento (opcional)..."
+                        value={discountReason}
+                        onChange={(e) => setDiscountReason(e.target.value)}
+                      />
+                    )}
+                  </div>
+                )}
+
                 <div className="cart-summary-box">
                   <div className="cart-subtotal-row">
-                    <span>Subtotal</span>
-                    <b>{money(cartTotal)}</b>
+                    <span>{activeTaxRate > 0 ? 'Subtotal (sin IVA)' : 'Subtotal'}</span>
+                    <b>{money(cartSubtotalBeforeTax)}</b>
                   </div>
+                  {cartDiscountAmount > 0 && (
+                    <div className="cart-subtotal-row discount">
+                      <span>Descuento{discountType === 'percent' ? ` (${numericDiscountInput}%)` : ''}</span>
+                      <b>−{money(cartDiscountAmount)}</b>
+                    </div>
+                  )}
+                  {activeTaxRate > 0 && (
+                    <div className="cart-subtotal-row">
+                      <span>IVA ({activeTaxRate}%)</span>
+                      <b>{money(cartTaxAmount)}</b>
+                    </div>
+                  )}
                   <div className="cart-total-banner">
                     <span>TOTAL A PAGAR</span>
                     <strong>{money(cartTotal)}</strong>
@@ -4594,19 +4758,37 @@ export default function CoffeeOSApp() {
                 {receipt.items.map((item) => (
                   <div className="ticket-item-block" key={item.id}>
                     <div className="ticket-line">
-                      <span><strong>{item.quantity} × {item.productName}</strong></span>
-                      <b>{money(item.subtotal)}</b>
+                      <span>
+                        <strong>{item.quantity} × {item.productName}</strong>
+                        {item.isCourtesy && ' [CORTESÍA]'}
+                      </span>
+                      <b>{item.isCourtesy ? '$0.00' : money(item.subtotal)}</b>
                     </div>
                     {item.modifiers.length > 0 && (
                       <div className="ticket-modifiers">{item.modifiers.map((m) => m.name).join(', ')}</div>
                     )}
-                    {item.quantity > 1 && (
+                    {item.quantity > 1 && !item.isCourtesy && (
                       <div className="ticket-unit-price">c/u {money(Number(item.subtotal) / item.quantity)}</div>
                     )}
                   </div>
                 ))}
                 <hr />
-                <div className="ticket-line"><span>Subtotal</span><b>{money(receipt.subtotal)}</b></div>
+                <div className="ticket-line">
+                  <span>{Number(receipt.taxRate ?? 0) > 0 ? 'Subtotal (sin IVA)' : 'Subtotal'}</span>
+                  <b>{money(receipt.subtotal)}</b>
+                </div>
+                {Number(receipt.discountAmount ?? 0) > 0 && (
+                  <div className="ticket-line">
+                    <span>Descuento{receipt.discountReason ? ` (${receipt.discountReason})` : ''}</span>
+                    <b>−{money(receipt.discountAmount!)}</b>
+                  </div>
+                )}
+                {Number(receipt.taxRate ?? 0) > 0 && (
+                  <div className="ticket-line">
+                    <span>IVA ({Number(receipt.taxRate).toFixed(0)}%)</span>
+                    <b>{money(receipt.taxAmount ?? 0)}</b>
+                  </div>
+                )}
                 <div className="ticket-total"><span>TOTAL</span><b>{money(receipt.total)}</b></div>
                 <div className="ticket-line"><span>Método de pago</span><b>{paymentLabel(receipt.paymentMethod)}</b></div>
                 {receipt.paymentMethod === 'cash' && (

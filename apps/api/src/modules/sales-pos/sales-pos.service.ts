@@ -119,6 +119,8 @@ export class SalesPosService {
         quantity: number;
         options: (typeof products)[number]['modifierGroups'][number]['options'];
         unitPrice: Prisma.Decimal;
+        isCourtesy: boolean;
+        discountAmount: Prisma.Decimal;
         subtotal: Prisma.Decimal;
         unitCost: Prisma.Decimal;
         costTotal: Prisma.Decimal;
@@ -126,7 +128,7 @@ export class SalesPosService {
         grossMargin: Prisma.Decimal;
       }[] = [];
 
-      let total = new Prisma.Decimal(0);
+      let itemsSubtotal = new Prisma.Decimal(0);
       for (const requested of dto.items) {
         const product = productMap.get(requested.productId);
         if (!product) throw new NotFoundException('Producto no encontrado');
@@ -157,14 +159,33 @@ export class SalesPosService {
           (sum, option) => sum.plus(option.priceDelta),
           new Prisma.Decimal(0),
         );
-        const unitPrice = product.price.plus(extras);
-        const subtotal = unitPrice.mul(requested.quantity);
-        total = total.plus(subtotal);
+        const baseUnitPrice = product.price.plus(extras);
+        const grossLineSubtotal = baseUnitPrice.mul(requested.quantity);
+        const isCourtesy = Boolean(requested.isCourtesy);
+        let itemDiscount = new Prisma.Decimal(0);
+        let unitPrice = baseUnitPrice;
+        let subtotal = grossLineSubtotal;
+
+        if (isCourtesy) {
+          unitPrice = new Prisma.Decimal(0);
+          subtotal = new Prisma.Decimal(0);
+          itemDiscount = grossLineSubtotal;
+        } else if (requested.discountAmount && requested.discountAmount > 0) {
+          itemDiscount = Prisma.Decimal.min(
+            new Prisma.Decimal(requested.discountAmount),
+            grossLineSubtotal,
+          );
+          subtotal = grossLineSubtotal.minus(itemDiscount);
+        }
+
+        itemsSubtotal = itemsSubtotal.plus(subtotal);
         preparedItems.push({
           product,
           quantity: requested.quantity,
           options: selectedOptions,
           unitPrice,
+          isCourtesy,
+          discountAmount: itemDiscount,
           subtotal,
           unitCost: new Prisma.Decimal(0),
           costTotal: new Prisma.Decimal(0),
@@ -192,6 +213,42 @@ export class SalesPosService {
               recipe.quantity.mul(requested.quantity),
             );
           }
+        }
+      }
+
+      // Ticket-level discount
+      let saleDiscount = new Prisma.Decimal(0);
+      if (dto.discountValue && dto.discountValue > 0 && itemsSubtotal.greaterThan(0)) {
+        if (dto.discountType === 'percent') {
+          const pct = Math.min(100, Math.max(0, dto.discountValue));
+          saleDiscount = itemsSubtotal.mul(pct).div(100).toDecimalPlaces(2);
+        } else {
+          saleDiscount = Prisma.Decimal.min(
+            new Prisma.Decimal(dto.discountValue),
+            itemsSubtotal,
+          ).toDecimalPlaces(2);
+        }
+      }
+      const netAfterDiscount = itemsSubtotal.minus(saleDiscount);
+
+      // IVA / Tax calculation
+      const taxRateNum = Math.min(100, Math.max(0, dto.taxRate ?? 0));
+      const taxRate = new Prisma.Decimal(taxRateNum);
+      const taxIncluded = dto.taxIncluded ?? true;
+      let subtotalBeforeTax = netAfterDiscount;
+      let taxAmount = new Prisma.Decimal(0);
+      let total = netAfterDiscount;
+
+      if (taxRateNum > 0) {
+        const factor = new Prisma.Decimal(1).plus(taxRate.div(100));
+        if (taxIncluded) {
+          total = netAfterDiscount;
+          subtotalBeforeTax = total.div(factor).toDecimalPlaces(2);
+          taxAmount = total.minus(subtotalBeforeTax).toDecimalPlaces(2);
+        } else {
+          subtotalBeforeTax = netAfterDiscount;
+          taxAmount = subtotalBeforeTax.mul(taxRate.div(100)).toDecimalPlaces(2);
+          total = subtotalBeforeTax.plus(taxAmount).toDecimalPlaces(2);
         }
       }
 
@@ -380,7 +437,12 @@ export class SalesPosService {
           terminalId: dto.terminalId,
           cashSessionId: dto.cashSessionId,
           cashierId,
-          subtotal: total,
+          subtotal: subtotalBeforeTax,
+          discountAmount: saleDiscount,
+          discountReason: dto.discountReason?.trim() || null,
+          taxRate,
+          taxAmount,
+          taxIncluded,
           total,
           costTotal,
           grossProfit,
@@ -403,6 +465,8 @@ export class SalesPosService {
             productName: item.product.name,
             unitPrice: item.unitPrice,
             quantity: item.quantity,
+            isCourtesy: item.isCourtesy,
+            discountAmount: item.discountAmount,
             subtotal: item.subtotal,
             unitCost: item.unitCost,
             costTotal: item.costTotal,
@@ -507,20 +571,24 @@ export class SalesPosService {
           (acc, opt) => acc.plus(opt.priceDelta),
           new Prisma.Decimal(0),
         );
-        const unitPrice = new Prisma.Decimal(prod.price).plus(optionsPriceDelta);
-        const subtotal = unitPrice.mul(item.quantity);
-        totalAmount = totalAmount.plus(subtotal);
+          const isCourtesy = Boolean(item.isCourtesy);
+          const unitPrice = isCourtesy
+            ? new Prisma.Decimal(0)
+            : new Prisma.Decimal(prod.price).plus(optionsPriceDelta);
+          const subtotal = unitPrice.mul(item.quantity);
+          totalAmount = totalAmount.plus(subtotal);
 
-        return {
-          productId: prod.id,
-          productName: prod.name,
-          unitPrice,
-          quantity: item.quantity,
-          subtotal,
-          notes: item.notes,
-          options: selectedOptions,
-        };
-      });
+          return {
+            productId: prod.id,
+            productName: prod.name,
+            unitPrice,
+            quantity: item.quantity,
+            isCourtesy,
+            subtotal,
+            notes: item.notes,
+            options: selectedOptions,
+          };
+        });
 
       const order = await tx.order.create({
         data: {
@@ -546,6 +614,7 @@ export class SalesPosService {
             productName: item.productName,
             unitPrice: item.unitPrice,
             quantity: item.quantity,
+            isCourtesy: item.isCourtesy,
             subtotal: item.subtotal,
             notes: item.notes,
           },
@@ -619,7 +688,10 @@ export class SalesPosService {
             (acc, opt) => acc.plus(opt.priceDelta),
             new Prisma.Decimal(0),
           );
-          const unitPrice = new Prisma.Decimal(prod.price).plus(optionsPriceDelta);
+          const isCourtesy = Boolean(item.isCourtesy);
+          const unitPrice = isCourtesy
+            ? new Prisma.Decimal(0)
+            : new Prisma.Decimal(prod.price).plus(optionsPriceDelta);
           const subtotal = unitPrice.mul(item.quantity);
           totalAmount = totalAmount.plus(subtotal);
 
@@ -628,6 +700,7 @@ export class SalesPosService {
             productName: prod.name,
             unitPrice,
             quantity: item.quantity,
+            isCourtesy,
             subtotal,
             notes: item.notes,
             options: selectedOptions,
@@ -647,6 +720,7 @@ export class SalesPosService {
               productName: item.productName,
               unitPrice: item.unitPrice,
               quantity: item.quantity,
+              isCourtesy: item.isCourtesy,
               subtotal: item.subtotal,
               notes: item.notes,
             },
@@ -730,6 +804,7 @@ export class SalesPosService {
     const saleItems = order.items.map((item) => ({
       productId: item.productId,
       quantity: item.quantity,
+      isCourtesy: item.isCourtesy,
       modifierOptionIds: item.modifiers.map((m) => m.modifierOptionId),
     }));
 
@@ -755,6 +830,11 @@ export class SalesPosService {
       items: saleItems,
       paymentMethod: dto.paymentMethod,
       cashReceived: dto.cashReceived,
+      discountType: dto.discountType,
+      discountValue: dto.discountValue,
+      discountReason: dto.discountReason,
+      taxRate: dto.taxRate,
+      taxIncluded: dto.taxIncluded,
     });
 
     await this.prisma.withTenantContext((tx) =>

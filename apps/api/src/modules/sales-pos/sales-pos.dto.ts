@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsInt,
   IsNumber,
   IsIn,
@@ -29,6 +30,17 @@ export class SaleItemDto {
   @ArrayMaxSize(50)
   @IsUUID('4', { each: true })
   modifierOptionIds!: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  isCourtesy?: boolean;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000)
+  discountAmount?: number;
 }
 
 export class CreateSaleDto {
@@ -56,6 +68,33 @@ export class CreateSaleDto {
   @Min(0)
   @Max(1_000_000_000)
   cashReceived!: number;
+
+  @IsOptional()
+  @IsIn(['percent', 'amount'])
+  discountType?: 'percent' | 'amount';
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000)
+  discountValue?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  discountReason?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  taxRate?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  taxIncluded?: boolean;
 }
 
 export class OrderItemDto {
@@ -77,6 +116,10 @@ export class OrderItemDto {
   @IsString()
   @MaxLength(250)
   notes?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isCourtesy?: boolean;
 }
 
 export class CreateOrderDto {
@@ -149,4 +192,31 @@ export class ChargeOrderDto {
   @Min(0)
   @Max(1_000_000_000)
   cashReceived!: number;
+
+  @IsOptional()
+  @IsIn(['percent', 'amount'])
+  discountType?: 'percent' | 'amount';
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000)
+  discountValue?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  discountReason?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  taxRate?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  taxIncluded?: boolean;
 }

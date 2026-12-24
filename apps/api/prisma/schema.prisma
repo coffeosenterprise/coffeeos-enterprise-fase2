@@ -575,9 +575,14 @@ model Sale {
   terminalId    String   @map("terminal_id") @db.Uuid
   cashSessionId String   @map("cash_session_id") @db.Uuid
   cashierId     String   @map("cashier_id") @db.Uuid
-  folio         Int         @default(autoincrement())
-  subtotal      Decimal  @db.Decimal(12, 2)
-  total         Decimal  @db.Decimal(12, 2)
+  folio          Int      @default(autoincrement())
+  subtotal       Decimal  @db.Decimal(12, 2)
+  discountAmount Decimal  @default(0) @map("discount_amount") @db.Decimal(12, 2)
+  discountReason String?  @map("discount_reason")
+  taxRate        Decimal  @default(0) @map("tax_rate") @db.Decimal(5, 2)
+  taxAmount      Decimal  @default(0) @map("tax_amount") @db.Decimal(12, 2)
+  taxIncluded    Boolean  @default(true) @map("tax_included")
+  total          Decimal  @db.Decimal(12, 2)
   costTotal     Decimal  @default(0) @map("cost_total") @db.Decimal(14, 4)
   grossProfit   Decimal  @default(0) @map("gross_profit") @db.Decimal(14, 4)
   grossMargin   Decimal  @default(0) @map("gross_margin") @db.Decimal(9, 4)
@@ -607,9 +612,11 @@ model SaleItem {
   saleId      String  @map("sale_id") @db.Uuid
   productId   String  @map("product_id") @db.Uuid
   productName String  @map("product_name")
-  unitPrice   Decimal @map("unit_price") @db.Decimal(12, 2)
-  quantity    Int
-  subtotal    Decimal @db.Decimal(12, 2)
+  unitPrice      Decimal @map("unit_price") @db.Decimal(12, 2)
+  quantity       Int
+  isCourtesy     Boolean @default(false) @map("is_courtesy")
+  discountAmount Decimal @default(0) @map("discount_amount") @db.Decimal(12, 2)
+  subtotal       Decimal @db.Decimal(12, 2)
   unitCost    Decimal @default(0) @map("unit_cost") @db.Decimal(14, 4)
   costTotal   Decimal @default(0) @map("cost_total") @db.Decimal(14, 4)
   grossProfit Decimal @default(0) @map("gross_profit") @db.Decimal(14, 4)
@@ -683,6 +690,7 @@ model OrderItem {
   productName String              @map("product_name")
   unitPrice   Decimal             @map("unit_price") @db.Decimal(12, 2)
   quantity    Int
+  isCourtesy  Boolean             @default(false) @map("is_courtesy")
   subtotal    Decimal             @db.Decimal(12, 2)
   notes       String?
   createdAt   DateTime            @default(now()) @map("created_at") @db.Timestamptz

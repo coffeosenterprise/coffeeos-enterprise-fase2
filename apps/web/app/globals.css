@@ -1466,3 +1466,77 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
   color: var(--green);
   letter-spacing: 0.3px;
 }
+
+/* ── FASE 4: IVA, Descuentos y Regalos / Cortesías ── */
+.courtesy-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(217, 119, 6, 0.16);
+  color: #d97706;
+  font-size: 10px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+
+.courtesy-toggle-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.7;
+  transition: opacity 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.courtesy-toggle-btn:hover,
+.courtesy-toggle-btn.active {
+  opacity: 1;
+  border-color: #d97706;
+  background: rgba(217, 119, 6, 0.15);
+}
+
+.cart-item-row.is-courtesy {
+  border-left: 3px solid #d97706;
+  background: rgba(217, 119, 6, 0.05);
+}
+
+.cart-discount-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.cart-discount-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cart-discount-row select,
+.cart-discount-row input,
+.cart-discount-reason {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.cart-discount-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cart-subtotal-row.discount {
+  color: #d97706;
+}
