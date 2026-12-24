@@ -917,7 +917,7 @@ export default function CoffeeOSApp() {
       setOrders([]);
       return;
     }
-    const result = await apiRequest<Order[]>(`/sales/orders?branchId=${branchId}&status=open,printed`);
+    const result = await apiRequest<Order[]>(`/sales/orders?branchId=${branchId}`);
     setOrders(result);
   }, [apiRequest, branchId, session]);
 

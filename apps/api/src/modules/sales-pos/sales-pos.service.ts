@@ -438,7 +438,11 @@ export class SalesPosService {
     return this.prisma.withTenantContext((tx) => {
       const where: Prisma.OrderWhereInput = { branchId };
       if (status) {
-        where.status = status;
+        const statuses = status
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        where.status = statuses.length > 1 ? { in: statuses } : statuses[0];
       } else {
         where.status = { in: ['open', 'printed'] };
       }
