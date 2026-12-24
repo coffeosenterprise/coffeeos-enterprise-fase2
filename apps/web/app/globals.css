@@ -436,12 +436,12 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
 .product-card > small { min-height: 30px; color: var(--muted); font-size: 10px; line-height: 1.45; }
 .product-card > b { margin-top: auto; color: var(--green); font-size: 16px; }
 .product-card > em { position: absolute; top: 12px; right: 10px; padding: 4px 6px; border-radius: 10px; color: var(--copper); background: var(--cream); border: 1px solid var(--line); font-size: 8px; font-style: normal; }
-.cart-panel { position: sticky; top: 118px; height: calc(100vh - 147px); display: flex; flex-direction: column; padding: 20px; border: 1px solid var(--line); border-radius: 15px; background: var(--paper); color: var(--ink); }
-.cart-title { display: flex; justify-content: space-between; }
-.cart-title h2 { margin: 4px 0 0; font: 700 22px 'Manrope', sans-serif; color: var(--ink); }
-.cart-title button { border: 0; color: var(--muted); background: transparent; font-size: 10px; }
-.cart-lines { flex: 1; overflow-y: auto; margin: 16px -5px; padding: 0 5px; border-top: 1px solid var(--line); }
-.cart-lines article { display: grid; grid-template-columns: 1fr auto; gap: 10px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.cart-panel { position: sticky; top: 84px; min-height: 460px; max-height: calc(100vh - 100px); display: flex; flex-direction: column; padding: 16px; border: 1px solid var(--line); border-radius: 15px; background: var(--paper); color: var(--ink); }
+.cart-title { display: flex; justify-content: space-between; align-items: center; }
+.cart-title h2 { margin: 2px 0 0; font: 700 20px 'Manrope', sans-serif; color: var(--ink); }
+.cart-title button { border: 0; color: var(--muted); background: transparent; font-size: 11px; }
+.cart-lines { flex: 1; min-height: 210px; overflow-y: auto; margin: 10px -4px; padding: 0 4px; border-top: 1px solid var(--line); }
+.cart-lines article { display: grid; grid-template-columns: 1fr auto; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .cart-lines article > div:first-child { display: grid; gap: 3px; }
 .cart-lines strong { font-size: 12px; color: var(--ink); }
 .cart-lines small, .cart-lines span { color: var(--muted); font-size: 9px; }
@@ -724,12 +724,12 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
 .cart-item-modifiers { color: var(--muted); font-size: 10px; }
 .cart-item-pricing { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); }
 .cart-item-pricing b { color: var(--ink); font-size: 13px; }
-.cart-summary-box { margin-top: auto; padding-top: 14px; }
-.cart-subtotal-row { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--muted); padding: 6px 0; }
-.cart-total-banner { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-radius: 10px; background: var(--green); color: #fff; margin: 8px 0; }
+.cart-summary-box { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); }
+.cart-subtotal-row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); padding: 2px 0; }
+.cart-total-banner { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 10px; background: var(--green); color: #fff; margin: 6px 0; }
 .cart-total-banner span { font-size: 11px; font-weight: 700; letter-spacing: .5px; }
-.cart-total-banner strong { font: 700 22px/1 'Manrope', sans-serif; }
-.touch-charge { min-height: 54px; font-size: 16px; font-weight: 800; border-radius: 12px; letter-spacing: .5px; }
+.cart-total-banner strong { font: 700 20px/1 'Manrope', sans-serif; }
+.touch-charge { min-height: 44px; font-size: 15px; font-weight: 800; border-radius: 10px; letter-spacing: .5px; margin-top: 2px; }
 
 /* ==== SUBVIEW TABS ==== */
 .subview-tabs { display: flex; gap: 4px; padding: 5px; margin-bottom: 20px; border-radius: 12px; background: var(--line); border: 1px solid var(--line); width: fit-content; }
@@ -1326,8 +1326,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
 .cart-actions-stack {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 16px 16px;
+  gap: 6px;
+  padding: 6px 0 0;
 }
 
 /* Badge de cantidad de órdenes en el tab */
@@ -1544,11 +1544,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
 .cart-promo-bar {
   display: flex;
   gap: 8px;
-  padding: 8px 16px 0;
+  padding: 6px 0 4px;
 }
 
 .cart-promo-bar .table-quick-chip {
   flex: 1;
   text-align: center;
-  padding: 7px 10px;
+  padding: 6px 8px;
 }
