@@ -799,7 +799,8 @@ export default function CoffeeOSApp() {
         },
       });
     let response = await send(session.accessToken);
-    if (response.status === 401 && session.refreshToken) {
+    const isPinCheck = path.startsWith('/auth/switch-pin') || path.startsWith('/auth/verify-pin');
+    if (response.status === 401 && !isPinCheck && session.refreshToken) {
       if (!refreshPromise.current) {
         refreshPromise.current = (async () => {
           const refreshedResponse = await fetch('/api/v1/auth/refresh', {
@@ -832,8 +833,10 @@ export default function CoffeeOSApp() {
     }
     const body = await response.json().catch(() => null);
     if (response.status === 401) {
-      persistSession(null);
-      throw new Error('Tu sesión venció. Inicia sesión nuevamente.');
+      if (!isPinCheck) {
+        persistSession(null);
+      }
+      throw new Error(messageOf(body) || 'Tu sesión venció. Inicia sesión nuevamente.');
     }
     if (!response.ok) throw new Error(messageOf(body));
     return body as T;

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -200,7 +201,7 @@ export class AuthService {
         email: user.email,
       };
     }
-    throw new UnauthorizedException('Llave / PIN incorrecto');
+    throw new BadRequestException('Llave / PIN incorrecto');
   }
 
   async verifySupervisorPin(pin: string) {
@@ -220,7 +221,7 @@ export class AuthService {
         };
       }
     }
-    throw new UnauthorizedException('Llave / PIN de supervisor inválido');
+    throw new BadRequestException('Llave / PIN de supervisor inválido');
   }
 
   async logout(userId: string): Promise<void> {
