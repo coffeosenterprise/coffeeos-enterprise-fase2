@@ -632,7 +632,22 @@ export default function CoffeeOSApp() {
   const [showDailySales, setShowDailySales] = useState(false);
   const [ticketFormat, setTicketFormat] = useState<'thermal' | 'sheet'>('thermal');
   const [ticketSettings, setTicketSettings] = useState<TicketSettings>(DEFAULT_TICKET_SETTINGS);
-  const [inventorySubView, setInventorySubView] = useState<'stocks' | 'valuation'>('stocks');
+  const [inventorySubView, setInventorySubView] = useState<'stocks' | 'valuation' | 'labels'>('stocks');
+  const [labelItemName, setLabelItemName] = useState('');
+  const [labelPrepAt, setLabelPrepAt] = useState(() => {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  });
+  const [labelExpAt, setLabelExpAt] = useState(() => {
+    const d = new Date(Date.now() + 48 * 60 * 60 * 1000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  });
+  const [labelStorage, setLabelStorage] = useState('Refrigeración (2°C - 4°C)');
+  const [labelAuthor, setLabelAuthor] = useState('');
+  const [labelQuantity, setLabelQuantity] = useState(1);
+  const [labelFormat, setLabelFormat] = useState<'thermal' | 'sheet'>('thermal');
   const [printCorteZ, setPrintCorteZ] = useState<ClosedCashSession | null>(null);
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
   const [categoryToDelete, setCategoryToDelete] = useState<Category | null>(null);
@@ -3059,7 +3074,213 @@ export default function CoffeeOSApp() {
                 >
                   📊 Reporte Valorizado Imprimible
                 </button>
+                <button
+                  type="button"
+                  className={inventorySubView === 'labels' ? 'active' : ''}
+                  onClick={() => setInventorySubView('labels')}
+                >
+                  🏷️ Etiquetas de Caducidad
+                </button>
               </div>
+
+              {inventorySubView === 'labels' && (() => {
+                const formatDdMmYyHm = (isoLocal: string) => {
+                  if (!isoLocal) return '--/--/-- --:--';
+                  const d = new Date(isoLocal);
+                  if (Number.isNaN(d.getTime())) return isoLocal;
+                  const pad = (n: number) => String(n).padStart(2, '0');
+                  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${String(d.getFullYear()).slice(-2)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                };
+                const applyOffsetHours = (hours: number) => {
+                  const base = labelPrepAt ? new Date(labelPrepAt) : new Date();
+                  const target = new Date((Number.isNaN(base.getTime()) ? Date.now() : base.getTime()) + hours * 3600 * 1000);
+                  const pad = (n: number) => String(n).padStart(2, '0');
+                  setLabelExpAt(
+                    `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}T${pad(target.getHours())}:${pad(target.getMinutes())}`,
+                  );
+                };
+                const displayItemName = labelItemName.trim() || 'Insumo / Preparación';
+                const prepFormatted = formatDdMmYyHm(labelPrepAt);
+                const expFormatted = formatDdMmYyHm(labelExpAt);
+                const labelCount = Math.min(24, Math.max(1, Number(labelQuantity) || 1));
+
+                return (
+                  <div className="setup-ticket-grid expiry-labels-layout">
+                    <div className="panel coffee-form">
+                      <h3>Creador de Etiquetas de Caducidad</h3>
+                      <p>Genera etiquetas físicas con fecha y hora exacta (<code>dd/mm/aa h:m - dd/mm/aa h:m</code>) para tus insumos o preparaciones.</p>
+
+                      <label>
+                        Seleccionar insumo del inventario (opcional)
+                        <select
+                          value={stocks.some((s) => s.ingredient.name === labelItemName) ? labelItemName : ''}
+                          onChange={(e) => {
+                            if (e.target.value) setLabelItemName(e.target.value);
+                          }}
+                        >
+                          <option value="">-- Elegir de inventario o escribir abajo --</option>
+                          {stocks.map((s) => (
+                            <option key={s.id} value={s.ingredient.name}>
+                              {s.ingredient.name} ({s.ingredient.unit})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label>
+                        Nombre en la etiqueta *
+                        <input
+                          type="text"
+                          value={labelItemName}
+                          onChange={(e) => setLabelItemName(e.target.value)}
+                          placeholder="Ej. Masa de crepas, Leche abierta, Crema batida..."
+                        />
+                      </label>
+
+                      <div className="form-row">
+                        <label>
+                          Fecha y hora de inicio / elaboración
+                          <input
+                            type="datetime-local"
+                            value={labelPrepAt}
+                            onChange={(e) => setLabelPrepAt(e.target.value)}
+                          />
+                          <small>Formato: <b>{prepFormatted}</b></small>
+                        </label>
+                        <label>
+                          Fecha y hora de caducidad
+                          <input
+                            type="datetime-local"
+                            value={labelExpAt}
+                            onChange={(e) => setLabelExpAt(e.target.value)}
+                          />
+                          <small>Formato: <b>{expFormatted}</b></small>
+                        </label>
+                      </div>
+
+                      <div>
+                        <small style={{ display: 'block', marginBottom: '6px', color: 'var(--muted)' }}>
+                          Atajos rápidos desde fecha de inicio:
+                        </small>
+                        <div className="table-quick-chips">
+                          {[
+                            [12, '+12 hrs'],
+                            [24, '+24 hrs'],
+                            [48, '+48 hrs'],
+                            [72, '+3 días'],
+                            [120, '+5 días'],
+                            [168, '+7 días'],
+                            [360, '+15 días'],
+                            [720, '+1 mes'],
+                          ].map(([hrs, lbl]) => (
+                            <button
+                              key={String(hrs)}
+                              type="button"
+                              className="table-quick-chip"
+                              onClick={() => applyOffsetHours(Number(hrs))}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <small style={{ display: 'block', marginBottom: '6px', color: 'var(--muted)' }}>
+                          Almacenamiento / Conservación:
+                        </small>
+                        <div className="table-quick-chips" style={{ marginBottom: '6px' }}>
+                          {[
+                            'Refrigeración (2°C - 4°C)',
+                            'Congelación (-18°C)',
+                            'Ambiente / Seco',
+                          ].map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              className={`table-quick-chip${labelStorage === opt ? ' selected' : ''}`}
+                              onClick={() => setLabelStorage(opt)}
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="text"
+                          value={labelStorage}
+                          onChange={(e) => setLabelStorage(e.target.value)}
+                          placeholder="Ej. Refrigeración 4°C"
+                        />
+                      </div>
+
+                      <div className="form-row">
+                        <label>
+                          Responsable / Lote (opcional)
+                          <input
+                            type="text"
+                            value={labelAuthor}
+                            onChange={(e) => setLabelAuthor(e.target.value)}
+                            placeholder="Ej. Turno matutino / Lote 04"
+                          />
+                        </label>
+                        <label>
+                          Cantidad de etiquetas
+                          <input
+                            type="number"
+                            min={1}
+                            max={24}
+                            value={labelQuantity}
+                            onChange={(e) => setLabelQuantity(Math.min(24, Math.max(1, Number(e.target.value) || 1)))}
+                          />
+                        </label>
+                      </div>
+
+                      <label>
+                        Formato de impresión
+                        <select value={labelFormat} onChange={(e) => setLabelFormat(e.target.value as 'thermal' | 'sheet')}>
+                          <option value="thermal">📠 Etiquetadora / Rollo Térmico (80mm / 58mm)</option>
+                          <option value="sheet">📄 Hoja Carta (Plantilla múltiple para recortar / adhesivo)</option>
+                        </select>
+                      </label>
+
+                      <button type="button" className="coffee-primary" onClick={() => window.print()}>
+                        🖨️ Imprimir {labelCount} {labelCount === 1 ? 'etiqueta' : 'etiquetas'}
+                      </button>
+                    </div>
+
+                    <div className="panel ticket-live-preview">
+                      <div className="panel-title">
+                        <h3>Vista previa física</h3>
+                        <span className="count-badge">{labelFormat === 'thermal' ? 'Térmica' : 'Hoja Carta'} · {labelCount}x</span>
+                      </div>
+                      <div id="print-expiry-labels" className={`expiry-labels-print-area ${labelFormat}`}>
+                        {Array.from({ length: labelCount }).map((_, idx) => (
+                          <div key={idx} className="expiry-label-card">
+                            <div className="expiry-label-top">
+                              <span>{ticketSettings.businessName || 'CoffeeOS'}</span>
+                              {labelCount > 1 && <small>#{idx + 1}</small>}
+                            </div>
+                            <div className="expiry-label-name">{displayItemName}</div>
+                            <div className="expiry-label-range">
+                              {prepFormatted} &ndash; {expFormatted}
+                            </div>
+                            <div className="expiry-label-dates">
+                              <div><small>ELAB / APERTURA:</small><b>{prepFormatted}</b></div>
+                              <div><small>CADUCIDAD:</small><b>{expFormatted}</b></div>
+                            </div>
+                            {(labelStorage || labelAuthor) && (
+                              <div className="expiry-label-meta">
+                                {labelStorage && <span>❄️ {labelStorage}</span>}
+                                {labelAuthor && <span>👤 {labelAuthor}</span>}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {inventorySubView === 'valuation' && (
                 <div className="valuation-report-container">

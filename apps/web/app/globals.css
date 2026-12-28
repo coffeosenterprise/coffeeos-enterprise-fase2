@@ -1552,3 +1552,143 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
   text-align: center;
   padding: 6px 8px;
 }
+
+/* ── FASE 5: Creador de Etiquetas de Caducidad ───────────────────────── */
+.expiry-labels-print-area {
+  display: grid;
+  gap: 12px;
+}
+
+.expiry-labels-print-area.thermal {
+  grid-template-columns: 1fr;
+  max-width: 300px;
+  margin: 0 auto;
+}
+
+.expiry-labels-print-area.sheet {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.expiry-label-card {
+  border: 1.5px dashed var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: #fff;
+  color: #111;
+  font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+  break-inside: avoid;
+}
+
+.expiry-label-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: #475569;
+  border-bottom: 1px solid #cbd5e1;
+  padding-bottom: 4px;
+  margin-bottom: 6px;
+}
+
+.expiry-label-name {
+  font-size: 16px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.2;
+  margin-bottom: 6px;
+}
+
+.expiry-label-range {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  background: #f1f5f9;
+  color: #0f172a;
+  padding: 4px 6px;
+  border-radius: 5px;
+  text-align: center;
+  margin-bottom: 6px;
+}
+
+.expiry-label-dates {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.expiry-label-dates small {
+  display: block;
+  font-size: 9px;
+  font-weight: 700;
+  color: #64748b;
+}
+
+.expiry-label-dates b {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  color: #0f172a;
+}
+
+.expiry-label-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed #cbd5e1;
+  font-size: 10px;
+  color: #334155;
+}
+
+@media print {
+  body:has(#print-expiry-labels) .coffee-sidebar,
+  body:has(#print-expiry-labels) .coffee-topbar,
+  body:has(#print-expiry-labels) .intro,
+  body:has(#print-expiry-labels) .subview-tabs,
+  body:has(#print-expiry-labels) .expiry-labels-layout > .coffee-form,
+  body:has(#print-expiry-labels) .ticket-live-preview > .panel-title,
+  body:has(#print-expiry-labels) .table-panel,
+  body:has(#print-expiry-labels) .notice {
+    display: none !important;
+  }
+
+  body:has(#print-expiry-labels) .coffee-shell,
+  body:has(#print-expiry-labels) .coffee-main,
+  body:has(#print-expiry-labels) .coffee-content,
+  body:has(#print-expiry-labels) .expiry-labels-layout,
+  body:has(#print-expiry-labels) .ticket-live-preview {
+    display: block !important;
+    position: static !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    background: #fff !important;
+  }
+
+  #print-expiry-labels.thermal {
+    display: grid !important;
+    grid-template-columns: 1fr !important;
+    width: 72mm !important;
+    gap: 4mm !important;
+    margin: 0 !important;
+  }
+
+  #print-expiry-labels.sheet {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+    width: 100% !important;
+    gap: 5mm !important;
+    padding: 5mm !important;
+  }
+
+  .expiry-label-card {
+    border: 1px dashed #334155 !important;
+    color: #000 !important;
+    background: #fff !important;
+  }
+}
