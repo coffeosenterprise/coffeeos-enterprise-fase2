@@ -1,14 +1,21 @@
-import { IsEmail, IsString, Length, MinLength } from 'class-validator';
+import { IsEmail, IsOptional, IsString, Length, Matches, MinLength } from 'class-validator';
 
 export class LoginDto {
+  @IsOptional()
   @IsString()
-  tenantSlug!: string;
+  tenantSlug?: string;
 
   @IsEmail()
   email!: string;
 
   @IsString()
   password!: string;
+}
+
+export class SwitchPinDto {
+  @IsString()
+  @Matches(/^\d{4,6}$/, { message: 'El PIN debe tener entre 4 y 6 dígitos' })
+  pin!: string;
 }
 
 export class RefreshTokenDto {

@@ -1692,3 +1692,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
     background: #fff !important;
   }
 }
+
+/* ── FASE 6: Teclado numérico de Llave / PIN ─────────────────────────── */
+.pin-keypad {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}

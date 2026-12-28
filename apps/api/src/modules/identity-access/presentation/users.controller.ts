@@ -1,9 +1,11 @@
-import { Body, Controller, Param, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
 import { UserService } from '../application/user.service';
 import {
   InviteUserDto,
   ActivateInvitationDto,
+  CreateEmployeeDto,
+  UpdateEmployeeDto,
 } from '../application/dto/register-invitation.dto';
 import { JwtAuthGuard } from '../../../common/auth/jwt-auth.guard';
 import { PermissionsGuard } from '../../../common/auth/permissions.guard';
@@ -14,6 +16,34 @@ import type { AccessTokenPayload } from '../../../common/auth/jwt.types';
 @Controller('users')
 export class UsersController {
   constructor(private readonly userService: UserService) {}
+
+  @Get()
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('users.manage')
+  list() {
+    return this.userService.listEmployees();
+  }
+
+  @Post()
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('users.manage')
+  createEmployee(
+    @Body() dto: CreateEmployeeDto,
+    @Req() req: Request & { user: AccessTokenPayload },
+  ) {
+    return this.userService.createEmployee(dto, req.user.sub);
+  }
+
+  @Patch(':id')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('users.manage')
+  updateEmployee(
+    @Param('id') id: string,
+    @Body() dto: UpdateEmployeeDto,
+    @Req() req: Request & { user: AccessTokenPayload },
+  ) {
+    return this.userService.updateEmployee(id, dto, req.user.sub);
+  }
 
   @Post('invite')
   @UseGuards(JwtAuthGuard, PermissionsGuard)

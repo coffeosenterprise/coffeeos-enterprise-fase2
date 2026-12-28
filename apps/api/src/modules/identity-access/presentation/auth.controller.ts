@@ -17,6 +17,7 @@ import {
   VerifyEmailDto,
   ResendVerificationDto,
   ManualVerificationCodeDto,
+  SwitchPinDto,
 } from '../application/dto/auth.dto';
 import { UserService } from '../application/user.service';
 import { JwtAuthGuard } from '../../../common/auth/jwt-auth.guard';
@@ -80,6 +81,21 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   logout(@Req() req: Request & { user: AccessTokenPayload }) {
     return this.authService.logout(req.user.sub);
+  }
+
+  @Post('switch-pin')
+  @UseGuards(JwtAuthGuard)
+  switchByPin(@Body() dto: SwitchPinDto, @Req() req: Request) {
+    return this.authService.switchByPin(dto.pin, {
+      userAgent: req.headers['user-agent'],
+      ipAddress: req.ip,
+    });
+  }
+
+  @Post('verify-pin')
+  @UseGuards(JwtAuthGuard)
+  verifySupervisorPin(@Body() dto: SwitchPinDto) {
+    return this.authService.verifySupervisorPin(dto.pin);
   }
 
   // Deliberadamente SIN JwtAuthGuard (Fase 1, correccion #3): el

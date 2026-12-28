@@ -16,12 +16,16 @@ import {
 } from '../domain/user';
 import {
   decodeCompositeToken,
+  getTenantContext,
   runWithTenantContext,
 } from '../../../common/tenant/tenant-context';
 
 export interface LoginResult {
   accessToken: string;
   refreshToken: string;
+  tenantSlug?: string;
+  employeeName?: string;
+  email?: string;
 }
 
 /**
@@ -46,6 +50,33 @@ export class AuthService {
   ) {}
 
   async login(
+    tenantSlug: string | undefined,
+    email: string,
+    password: string,
+    context: { userAgent?: string; ipAddress?: string },
+  ): Promise<LoginResult> {
+    const cleanSlug = tenantSlug?.trim();
+    if (!cleanSlug) {
+      const slugs = await this.userRepository.resolveTenantSlugsByEmail(email);
+      if (slugs.length === 0) {
+        throw new UnauthorizedException('Credenciales invalidas');
+      }
+      if (slugs.length === 1) {
+        return this.loginWithSlug(slugs[0].slug, email, password, context);
+      }
+      for (const row of slugs) {
+        try {
+          return await this.loginWithSlug(row.slug, email, password, context);
+        } catch {
+          // Try next matching tenant if user has same email in multiple businesses
+        }
+      }
+      throw new UnauthorizedException('Credenciales invalidas');
+    }
+    return this.loginWithSlug(cleanSlug, email, password, context);
+  }
+
+  private async loginWithSlug(
     tenantSlug: string,
     email: string,
     password: string,
@@ -53,8 +84,6 @@ export class AuthService {
   ): Promise<LoginResult> {
     const tenant = await this.tenantRepository.findBySlug(tenantSlug);
     if (!tenant || tenant.status !== 'active') {
-      // Mismo mensaje que credenciales invalidas: no revelar si el
-      // tenant existe o no.
       throw new UnauthorizedException('Credenciales invalidas');
     }
 
@@ -122,9 +151,76 @@ export class AuthService {
           entityId: user.id,
         });
 
-        return { accessToken, refreshToken: refresh.token };
+        return {
+          accessToken,
+          refreshToken: refresh.token,
+          tenantSlug: tenant.slug,
+          employeeName: `${user.firstName} ${user.lastName}`.trim(),
+          email: user.email,
+        };
       },
     );
+  }
+
+  async switchByPin(
+    pin: string,
+    context: { userAgent?: string; ipAddress?: string },
+  ): Promise<LoginResult> {
+    const { tenantId } = getTenantContext();
+    const candidates = await this.userRepository.listActiveWithPin();
+    for (const user of candidates) {
+      if (!user.pinHash) continue;
+      const match = await this.passwordHasher.verify(user.pinHash, pin);
+      if (!match) continue;
+
+      const permissions = this.extractPermissions(user);
+      const accessToken = await this.tokenService.signAccessToken({
+        sub: user.id,
+        tenantId,
+        permissions,
+      });
+      const refresh = this.tokenService.generateRefreshToken(tenantId);
+      await this.sessionRepository.create({
+        userId: user.id,
+        refreshTokenHash: refresh.hash,
+        userAgent: context.userAgent,
+        ipAddress: context.ipAddress,
+        expiresAt: refresh.expiresAt,
+      });
+      await this.auditService.record({
+        actorId: user.id,
+        action: 'PIN_SWITCH',
+        entity: 'user',
+        entityId: user.id,
+      });
+      return {
+        accessToken,
+        refreshToken: refresh.token,
+        employeeName: `${user.firstName} ${user.lastName}`.trim(),
+        email: user.email,
+      };
+    }
+    throw new UnauthorizedException('Llave / PIN incorrecto');
+  }
+
+  async verifySupervisorPin(pin: string) {
+    const candidates = await this.userRepository.listActiveWithPin();
+    const supervisorRoles = new Set(['OWNER', 'ADMIN', 'MANAGER']);
+    for (const user of candidates) {
+      if (!user.pinHash) continue;
+      const isSupervisor = user.roles.some((ur) =>
+        supervisorRoles.has(ur.role.name),
+      );
+      if (!isSupervisor) continue;
+      const match = await this.passwordHasher.verify(user.pinHash, pin);
+      if (match) {
+        return {
+          authorized: true,
+          supervisorName: `${user.firstName} ${user.lastName}`.trim(),
+        };
+      }
+    }
+    throw new UnauthorizedException('Llave / PIN de supervisor inválido');
   }
 
   async logout(userId: string): Promise<void> {

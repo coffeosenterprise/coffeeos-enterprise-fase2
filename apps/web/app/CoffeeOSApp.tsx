@@ -10,6 +10,24 @@ interface Session {
   refreshToken: string;
   tenantSlug: string;
   email: string;
+  employeeName?: string;
+}
+
+interface RoleOption {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+interface Employee {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  status: string;
+  hasPin: boolean;
+  lastLoginAt?: string | null;
+  role: RoleOption | null;
 }
 
 interface TokenPayload {
@@ -95,6 +113,7 @@ interface CashSession {
   openedAt: string;
   branch: Branch;
   terminal: Terminal;
+  cashierName?: string | null;
 }
 interface ClosedCashSession extends CashSession {
   closedAt: string;
@@ -127,6 +146,7 @@ interface Receipt {
   createdAt: string;
   branch: Branch;
   terminal: Terminal;
+  cashierName?: string | null;
   items: {
     id: string;
     productName: string;
@@ -659,7 +679,12 @@ export default function CoffeeOSApp() {
   const [quickRestockStock, setQuickRestockStock] = useState<Stock | null>(null);
   const [quickRestockAmount, setQuickRestockAmount] = useState('');
   const [quickRestockCost, setQuickRestockCost] = useState('');
-  const [setupTab, setSetupTab] = useState<'ticket' | 'branches' | 'appearance' | 'ingredients'>('ticket');
+  const [setupTab, setSetupTab] = useState<'ticket' | 'branches' | 'appearance' | 'ingredients' | 'employees'>('ticket');
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [roles, setRoles] = useState<RoleOption[]>([]);
+  const [showPinSwitchModal, setShowPinSwitchModal] = useState(false);
+  const [pinSwitchInput, setPinSwitchInput] = useState('');
+  const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null);
 
   // ── COMANDAS Y MESAS (Fase 2) ─────────────────────────────
   const [posMode, setPosMode] = useState<'counter' | 'tables'>('counter');
@@ -1140,15 +1165,49 @@ export default function CoffeeOSApp() {
     return () => window.clearTimeout(load);
   }, [loadReports, view]);
 
+  const loadEmployees = useCallback(async () => {
+    if (!session || !can('users.manage')) {
+      setEmployees([]);
+      setRoles([]);
+      return;
+    }
+    const [empList, roleList] = await Promise.all([
+      apiRequest<Employee[]>('/users'),
+      apiRequest<RoleOption[]>('/roles'),
+    ]);
+    setEmployees(empList);
+    setRoles(roleList);
+  }, [apiRequest, can, session]);
+
+  useEffect(() => {
+    if (view === 'setup' && setupTab === 'employees') {
+      void loadEmployees().catch(() => {});
+    }
+  }, [view, setupTab, loadEmployees]);
+
   async function login(tenantSlug: string, email: string, password: string) {
-    const result = await publicRequest<Pick<Session, 'accessToken' | 'refreshToken'>>(
-      '/v1/auth/login',
-      {
-        method: 'POST',
-        body: JSON.stringify({ tenantSlug, email, password }),
-      },
-    );
-    persistSession({ ...result, tenantSlug, email });
+    const cleanSlug = tenantSlug.trim();
+    const result = await publicRequest<{
+      accessToken: string;
+      refreshToken: string;
+      tenantSlug?: string;
+      employeeName?: string;
+      email?: string;
+    }>('/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(cleanSlug ? { tenantSlug: cleanSlug } : {}),
+        email,
+        password,
+      }),
+    });
+    persistSession({
+      accessToken: result.accessToken,
+      refreshToken: result.refreshToken,
+      tenantSlug: result.tenantSlug || cleanSlug || 'negocio',
+      email: result.email || email,
+      employeeName: result.employeeName,
+    });
   }
 
   function handleLogin(event: FormEvent<HTMLFormElement>) {
@@ -1156,11 +1215,84 @@ export default function CoffeeOSApp() {
     const form = new FormData(event.currentTarget);
     void run(async () => {
       await login(
-        String(form.get('tenantSlug')),
+        String(form.get('tenantSlug') || ''),
         String(form.get('email')),
         String(form.get('password')),
       );
     }, 'Bienvenido a CoffeeOS.');
+  }
+
+  function handlePinSwitchSubmit(event?: FormEvent) {
+    if (event) event.preventDefault();
+    if (!pinSwitchInput.trim() || !session) return;
+    void run(async () => {
+      const result = await apiRequest<{
+        accessToken: string;
+        refreshToken: string;
+        employeeName?: string;
+        email?: string;
+      }>('/auth/switch-pin', {
+        method: 'POST',
+        body: JSON.stringify({ pin: pinSwitchInput.trim() }),
+      });
+      persistSession({
+        ...session,
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+        email: result.email || session.email,
+        employeeName: result.employeeName,
+      });
+      setShowPinSwitchModal(false);
+      setPinSwitchInput('');
+      setNotice({
+        type: 'success',
+        text: `Turno activo: ${result.employeeName || result.email || 'Empleado'}`,
+      });
+    }, '');
+  }
+
+  function handleCreateEmployee(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const formEl = event.currentTarget;
+    void run(async () => {
+      await apiRequest('/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          firstName: String(form.get('firstName')),
+          lastName: String(form.get('lastName')),
+          email: String(form.get('email')),
+          roleId: String(form.get('roleId')),
+          password: String(form.get('password')),
+          pin: String(form.get('pin') || '').trim() || undefined,
+        }),
+      });
+      formEl.reset();
+      await loadEmployees();
+    }, 'Empleado registrado y activo.');
+  }
+
+  function handleSaveEmployeeEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingEmployee) return;
+    const form = new FormData(event.currentTarget);
+    const password = String(form.get('password') || '').trim();
+    const pin = String(form.get('pin') ?? '').trim();
+    void run(async () => {
+      await apiRequest(`/users/${editingEmployee.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          firstName: String(form.get('firstName')),
+          lastName: String(form.get('lastName')),
+          roleId: String(form.get('roleId')),
+          status: String(form.get('status')) as 'active' | 'blocked',
+          ...(password ? { password } : {}),
+          pin,
+        }),
+      });
+      setEditingEmployee(null);
+      await loadEmployees();
+    }, 'Empleado actualizado.');
   }
 
   function handleRegister(event: FormEvent<HTMLFormElement>) {
@@ -2277,10 +2409,10 @@ export default function CoffeeOSApp() {
             {notice && <div className={`notice ${notice.type}`}>{notice.text}</div>}
             {authMode === 'login' && (
               <form className="coffee-form" onSubmit={handleLogin}>
-                <header><small>BIENVENIDO</small><h2>Inicia sesión</h2><p>Entra con el identificador y correo de tu negocio.</p></header>
-                <label>Identificador<input name="tenantSlug" placeholder="mi-cafeteria" required /></label>
-                <label>Correo<input name="email" type="email" required /></label>
+                <header><small>BIENVENIDO</small><h2>Inicia sesión</h2><p>Entra con tu correo y contraseña desde cualquier dispositivo.</p></header>
+                <label>Correo<input name="email" type="email" placeholder="tu@correo.com" required /></label>
                 <label>Contraseña<input name="password" type="password" required /></label>
+                <label>Identificador del negocio (opcional)<input name="tenantSlug" placeholder="Automático por correo (solo si tienes varios)" /></label>
                 <button className="coffee-primary" disabled={busy}>{busy ? 'Ingresando…' : 'Entrar a CoffeeOS'}</button>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '12px' }}>
                   <button
@@ -2413,117 +2545,7 @@ export default function CoffeeOSApp() {
             )}
           </div>
         </section>
-        {/* ── MODAL: DESCUENTO ────────────────────────────────── */}
-      {showDiscountModal && (
-        <div className="modal-backdrop">
-          <div className="modifier-modal coffee-form" style={{ maxWidth: '420px' }}>
-            <button type="button" className="modal-close" onClick={() => setShowDiscountModal(false)}>×</button>
-            <small>APLICAR DESCUENTO</small>
-            <h2>Descuento a la venta</h2>
-            <p>Elige un porcentaje rápido o ingresa un monto específico.</p>
-            <div className="table-quick-chips" style={{ marginBottom: '10px' }}>
-              {[5, 10, 15, 20, 50].map((pct) => (
-                <button
-                  key={pct}
-                  type="button"
-                  className={`table-quick-chip${discountType === 'percent' && Number(discountValue) === pct ? ' selected' : ''}`}
-                  onClick={() => {
-                    setDiscountType('percent');
-                    setDiscountValue(String(pct));
-                  }}
-                >
-                  {pct}%
-                </button>
-              ))}
-            </div>
-            <div className="form-row">
-              <label>
-                Tipo
-                <select value={discountType} onChange={(e) => setDiscountType(e.target.value as 'percent' | 'amount')}>
-                  <option value="percent">Porcentaje (%)</option>
-                  <option value="amount">Monto fijo ($)</option>
-                </select>
-              </label>
-              <label>
-                Valor
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={discountValue}
-                  onChange={(e) => setDiscountValue(e.target.value)}
-                  placeholder={discountType === 'percent' ? 'Ej. 10' : 'Ej. 25.00'}
-                />
-              </label>
-            </div>
-            <label>
-              Motivo (opcional)
-              <input
-                type="text"
-                value={discountReason}
-                onChange={(e) => setDiscountReason(e.target.value)}
-                placeholder="Ej. Cliente frecuente, Promoción..."
-              />
-            </label>
-            <div style={{ display: 'flex', gap: '10px', marginTop: '14px' }}>
-              <button
-                type="button"
-                className="coffee-link"
-                onClick={() => {
-                  setDiscountValue('');
-                  setDiscountReason('');
-                  setShowDiscountModal(false);
-                }}
-              >
-                Quitar descuento
-              </button>
-              <button
-                type="button"
-                className="coffee-primary"
-                onClick={() => setShowDiscountModal(false)}
-              >
-                Aplicar ({cartDiscountAmount > 0 ? `−${money(cartDiscountAmount)}` : '$0.00'})
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── MODAL: REGALO / CORTESÍA ────────────────────────── */}
-      {showCourtesyModal && (
-        <div className="modal-backdrop">
-          <div className="modifier-modal coffee-form" style={{ maxWidth: '460px' }}>
-            <button type="button" className="modal-close" onClick={() => setShowCourtesyModal(false)}>×</button>
-            <small>REGALOS Y CORTESÍAS</small>
-            <h2>Marcar producto sin cobro ($0.00)</h2>
-            <p>Los productos marcados como regalo no se cobran en el ticket, pero sí descuentan inventario.</p>
-            <div className="report-list" style={{ margin: '10px 0 14px', maxHeight: '260px', overflowY: 'auto' }}>
-              {cart.map((line) => (
-                <article key={line.key} style={{ cursor: 'pointer' }} onClick={() =>
-                  setCart((lines) =>
-                    lines.map((i) => i.key === line.key ? { ...i, isCourtesy: !i.isCourtesy } : i),
-                  )
-                }>
-                  <div>
-                    <strong>{line.quantity} × {line.product.name}</strong>
-                    <small>{line.isCourtesy ? '🎁 Marcado como regalo ($0.00)' : `Precio normal: ${money((Number(line.product.price) + line.options.reduce((s, o) => s + Number(o.priceDelta), 0)) * line.quantity)}`}</small>
-                  </div>
-                  <button
-                    type="button"
-                    className={`table-quick-chip${line.isCourtesy ? ' selected' : ''}`}
-                  >
-                    {line.isCourtesy ? '✓ Regalo' : 'Hacer regalo'}
-                  </button>
-                </article>
-              ))}
-            </div>
-            <button type="button" className="coffee-primary" onClick={() => setShowCourtesyModal(false)}>
-              Listo
-            </button>
-          </div>
-        </div>
-      )}
-    </main>
+      </main>
     );
   }
 
@@ -2567,7 +2589,21 @@ export default function CoffeeOSApp() {
     <main className="coffee-app">
       <aside className="coffee-sidebar">
         <div className="coffee-logo"><CoffeeLogo size={32} /> <span>CoffeeOS</span></div>
-        <div className="business-chip"><small>NEGOCIO</small><strong>{session.tenantSlug}</strong></div>
+        <div className="business-chip">
+          <small>NEGOCIO</small>
+          <strong>{session.tenantSlug}</strong>
+          <small style={{ marginTop: '6px', display: 'block', opacity: 0.8 }}>
+            👤 {session.employeeName || session.email}
+          </small>
+        </div>
+        <button
+          type="button"
+          className="table-quick-chip"
+          style={{ marginBottom: '10px', width: '100%', textAlign: 'center', padding: '7px' }}
+          onClick={() => { setPinSwitchInput(''); setShowPinSwitchModal(true); }}
+        >
+          🔑 Cambiar Cajero (PIN)
+        </button>
         <nav>
           {can('sales.create') && <button className={view === 'pos' ? 'active' : ''} onClick={() => setView('pos')}><Icon>▦</Icon>Punto de venta</button>}
           {can('catalog.manage') && <button className={view === 'catalog' ? 'active' : ''} onClick={() => setView('catalog')}><Icon>☕</Icon>Menú y productos</button>}
@@ -2645,7 +2681,82 @@ export default function CoffeeOSApp() {
                 >
                   📦 Insumos y Recetas Maestras ({stocks.length})
                 </button>
+                {can('users.manage') && (
+                  <button
+                    type="button"
+                    className={setupTab === 'employees' ? 'active' : ''}
+                    onClick={() => setSetupTab('employees')}
+                  >
+                    👥 Empleados y Llaves (PIN) ({employees.length})
+                  </button>
+                )}
               </div>
+
+              {setupTab === 'employees' && can('users.manage') && (
+                <div className="setup-ticket-grid">
+                  <form className="panel coffee-form" onSubmit={handleCreateEmployee}>
+                    <h3>+ Nuevo Empleado / Llave</h3>
+                    <p>Crea usuarios para tus cajeros, meseros o encargados y asígnales un PIN personal (llave de 4 a 6 dígitos) para cambiar rápido de turno en caja.</p>
+                    <div className="form-row">
+                      <label>Nombre<input name="firstName" placeholder="Ej. Ana" required /></label>
+                      <label>Apellido<input name="lastName" placeholder="Ej. López" required /></label>
+                    </div>
+                    <label>Correo (para entrar desde celular o PC)<input name="email" type="email" placeholder="ana@correo.com" required /></label>
+                    <div className="form-row">
+                      <label>
+                        Rol / Permisos
+                        <select name="roleId" required defaultValue="">
+                          <option value="" disabled>Elige un rol...</option>
+                          {roles.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name} {r.description ? `— ${r.description}` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Llave / PIN (4–6 dígitos)
+                        <input name="pin" type="password" inputMode="numeric" pattern="[0-9]{4,6}" maxLength={6} placeholder="Ej. 1234" />
+                      </label>
+                    </div>
+                    <label>Contraseña de acceso (mín. 6 caracteres)<input name="password" type="password" minLength={6} required /></label>
+                    <button className="coffee-primary" disabled={busy}>Crear empleado</button>
+                  </form>
+
+                  <div className="panel">
+                    <div className="panel-title">
+                      <h3>Equipo registrado</h3>
+                      <span className="count-badge">{employees.length}</span>
+                    </div>
+                    {employees.length === 0 ? (
+                      <p>No hay empleados cargados.</p>
+                    ) : (
+                      <div className="report-list">
+                        {employees.map((emp) => (
+                          <article key={emp.id}>
+                            <div>
+                              <strong>
+                                {emp.firstName} {emp.lastName}{' '}
+                                <span className="ticket-serial-pill">{emp.role?.name || 'SIN ROL'}</span>
+                              </strong>
+                              <small>
+                                {emp.email} · {emp.hasPin ? '🔑 PIN activo' : 'Sin PIN'} · {emp.status === 'active' ? '🟢 Activo' : '🔴 Bloqueado'}
+                              </small>
+                            </div>
+                            <button
+                              type="button"
+                              className="coffee-link compact"
+                              onClick={() => setEditingEmployee(emp)}
+                            >
+                              ✏️ Editar / PIN
+                            </button>
+                          </article>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {setupTab === 'ticket' && (
                 <div className="setup-ticket-grid">
@@ -5060,6 +5171,9 @@ export default function CoffeeOSApp() {
                 <div className="ticket-line"><span>Folio #{receipt.folio}</span><span>{new Date(receipt.createdAt).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}</span></div>
                 <div className="ticket-line ticket-meta-small"><span>Serie: <b>{formatTicketSerial(receipt.folio, receipt.createdAt, receipt.id)}</b></span></div>
                 <div className="ticket-line ticket-meta-small"><span>{receipt.branch.name}</span><span>{receipt.terminal.name}</span></div>
+                {receipt.cashierName && (
+                  <div className="ticket-line ticket-meta-small"><span>Atendió: <b>{receipt.cashierName}</b></span></div>
+                )}
                 <div className="ticket-meta" style={{ textAlign: 'center', fontSize: '9px' }}>{new Date(receipt.createdAt).toLocaleDateString('es-MX', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</div>
                 <hr />
                 {receipt.items.map((item) => (
@@ -5499,6 +5613,96 @@ export default function CoffeeOSApp() {
               Listo
             </button>
           </div>
+        </div>
+      )}
+
+      {/* ── MODAL: CAMBIO RÁPIDO POR LLAVE / PIN ────────────── */}
+      {showPinSwitchModal && (
+        <div className="modal-backdrop">
+          <form className="modifier-modal coffee-form" style={{ maxWidth: '360px' }} onSubmit={handlePinSwitchSubmit}>
+            <button type="button" className="modal-close" onClick={() => setShowPinSwitchModal(false)}>×</button>
+            <small>LLAVE PERSONAL</small>
+            <h2>Cambiar de Cajero / Empleado</h2>
+            <p>Ingresa tu PIN personal de 4 a 6 dígitos para tomar el turno.</p>
+            <label>
+              PIN / Llave
+              <input
+                autoFocus
+                type="password"
+                inputMode="numeric"
+                pattern="[0-9]{4,6}"
+                maxLength={6}
+                value={pinSwitchInput}
+                onChange={(e) => setPinSwitchInput(e.target.value.replace(/\D/g, ''))}
+                placeholder="••••"
+                style={{ textAlign: 'center', fontSize: '22px', letterSpacing: '8px' }}
+                required
+              />
+            </label>
+            <div className="pin-keypad">
+              {['1','2','3','4','5','6','7','8','9','⌫','0','✓'].map((k) => (
+                <button
+                  key={k}
+                  type={k === '✓' ? 'submit' : 'button'}
+                  className={`table-quick-chip${k === '✓' ? ' selected' : ''}`}
+                  style={{ padding: '12px', fontSize: '16px' }}
+                  onClick={() => {
+                    if (k === '⌫') setPinSwitchInput((p) => p.slice(0, -1));
+                    else if (k !== '✓' && pinSwitchInput.length < 6) setPinSwitchInput((p) => p + k);
+                  }}
+                >
+                  {k}
+                </button>
+              ))}
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ── MODAL: EDITAR EMPLEADO Y LLAVE PIN ──────────────── */}
+      {editingEmployee && (
+        <div className="modal-backdrop">
+          <form className="modifier-modal coffee-form" style={{ maxWidth: '460px' }} onSubmit={handleSaveEmployeeEdit}>
+            <button type="button" className="modal-close" onClick={() => setEditingEmployee(null)}>×</button>
+            <small>EDITAR EMPLEADO</small>
+            <h2>{editingEmployee.firstName} {editingEmployee.lastName}</h2>
+            <p>{editingEmployee.email}</p>
+            <div className="form-row">
+              <label>Nombre<input name="firstName" defaultValue={editingEmployee.firstName} required /></label>
+              <label>Apellido<input name="lastName" defaultValue={editingEmployee.lastName} required /></label>
+            </div>
+            <div className="form-row">
+              <label>
+                Rol
+                <select name="roleId" defaultValue={editingEmployee.role?.id || ''} required>
+                  {roles.map((r) => (
+                    <option key={r.id} value={r.id}>{r.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Estado
+                <select name="status" defaultValue={editingEmployee.status === 'blocked' ? 'blocked' : 'active'}>
+                  <option value="active">🟢 Activo</option>
+                  <option value="blocked">🔴 Bloqueado</option>
+                </select>
+              </label>
+            </div>
+            <div className="form-row">
+              <label>
+                Nueva Llave / PIN (4–6 dígitos)
+                <input name="pin" type="password" inputMode="numeric" pattern="^$|^[0-9]{4,6}$" maxLength={6} placeholder={editingEmployee.hasPin ? 'Dejar vacío para quitar o escribir nuevo' : 'Ej. 1234'} />
+              </label>
+              <label>
+                Nueva Contraseña (opcional)
+                <input name="password" type="password" minLength={6} placeholder="Dejar vacío para mantener" />
+              </label>
+            </div>
+            <div style={{ display: 'flex', gap: '10px', marginTop: '12px' }}>
+              <button type="button" className="coffee-link" onClick={() => setEditingEmployee(null)}>Cancelar</button>
+              <button type="submit" className="coffee-primary" disabled={busy}>Guardar cambios</button>
+            </div>
+          </form>
         </div>
       )}
     </main>

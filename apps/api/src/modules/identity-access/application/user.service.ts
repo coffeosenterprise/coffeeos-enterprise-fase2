@@ -269,4 +269,144 @@ export class UserService {
       entityId: userId,
     });
   }
+
+  async listEmployees() {
+    const users = await this.userRepository.listAll();
+    return users.map((u) => ({
+      id: u.id,
+      email: u.email,
+      firstName: u.firstName,
+      lastName: u.lastName,
+      status: u.status,
+      hasPin: Boolean(u.pinHash),
+      lastLoginAt: u.lastLoginAt,
+      role: u.roles[0]?.role ?? null,
+    }));
+  }
+
+  private async ensureUniquePin(pin: string, excludeUserId?: string) {
+    const activeWithPin = await this.userRepository.listActiveWithPin();
+    for (const candidate of activeWithPin) {
+      if (excludeUserId && candidate.id === excludeUserId) continue;
+      if (!candidate.pinHash) continue;
+      const same = await this.passwordHasher.verify(candidate.pinHash, pin);
+      if (same) {
+        throw new BadRequestException(
+          'Ese PIN ya está asignado a otro empleado. Elige uno distinto.',
+        );
+      }
+    }
+  }
+
+  async createEmployee(
+    dto: {
+      email: string;
+      firstName: string;
+      lastName: string;
+      roleId: string;
+      password: string;
+      pin?: string;
+    },
+    actorId: string,
+  ) {
+    const existing = await this.userRepository.findByEmail(dto.email);
+    if (existing) {
+      throw new BadRequestException('Ya existe un empleado con ese correo.');
+    }
+    const role = await this.roleRepository.findById(dto.roleId);
+    if (!role) throw new BadRequestException('Rol inválido para este negocio');
+
+    if (dto.pin) {
+      await this.ensureUniquePin(dto.pin);
+    }
+
+    const passwordHash = await this.passwordHasher.hash(dto.password);
+    const pinHash = dto.pin ? await this.passwordHasher.hash(dto.pin) : null;
+
+    const created = await this.userRepository.createActive({
+      email: dto.email.trim().toLowerCase(),
+      firstName: dto.firstName.trim(),
+      lastName: dto.lastName.trim(),
+      passwordHash,
+      pinHash,
+    });
+    await this.userRepository.assignRole(created.id, role.id);
+    await this.auditService.record({
+      actorId,
+      action: 'EMPLOYEE_CREATED',
+      entity: 'user',
+      entityId: created.id,
+    });
+    return {
+      id: created.id,
+      email: created.email,
+      firstName: created.firstName,
+      lastName: created.lastName,
+      status: created.status,
+      hasPin: Boolean(created.pinHash),
+      role,
+    };
+  }
+
+  async updateEmployee(
+    userId: string,
+    dto: {
+      firstName?: string;
+      lastName?: string;
+      roleId?: string;
+      status?: 'active' | 'blocked';
+      password?: string;
+      pin?: string;
+    },
+    actorId: string,
+  ) {
+    const existing = await this.userRepository.findById(userId);
+    if (!existing) throw new NotFoundException('Empleado no encontrado');
+
+    if (dto.roleId) {
+      const role = await this.roleRepository.findById(dto.roleId);
+      if (!role) throw new BadRequestException('Rol inválido');
+    }
+
+    if (dto.pin && dto.pin.length > 0) {
+      await this.ensureUniquePin(dto.pin, userId);
+    }
+
+    const updateData: {
+      firstName?: string;
+      lastName?: string;
+      status?: string;
+      passwordHash?: string;
+      pinHash?: string | null;
+      roleId?: string;
+    } = {};
+
+    if (dto.firstName !== undefined) updateData.firstName = dto.firstName.trim();
+    if (dto.lastName !== undefined) updateData.lastName = dto.lastName.trim();
+    if (dto.status !== undefined) updateData.status = dto.status;
+    if (dto.roleId !== undefined) updateData.roleId = dto.roleId;
+    if (dto.password) {
+      updateData.passwordHash = await this.passwordHasher.hash(dto.password);
+    }
+    if (dto.pin !== undefined) {
+      updateData.pinHash =
+        dto.pin === '' ? null : await this.passwordHasher.hash(dto.pin);
+    }
+
+    const updated = await this.userRepository.updateEmployee(userId, updateData);
+    await this.auditService.record({
+      actorId,
+      action: 'EMPLOYEE_UPDATED',
+      entity: 'user',
+      entityId: userId,
+    });
+    return {
+      id: updated.id,
+      email: updated.email,
+      firstName: updated.firstName,
+      lastName: updated.lastName,
+      status: updated.status,
+      hasPin: Boolean(updated.pinHash),
+    };
+  }
 }

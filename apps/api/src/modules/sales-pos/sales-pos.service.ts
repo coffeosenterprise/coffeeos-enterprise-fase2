@@ -430,6 +430,14 @@ export class SalesPosService {
         ? new Prisma.Decimal(0)
         : grossProfit.div(total).mul(100);
 
+      const cashierUser = await tx.user.findUnique({
+        where: { id: cashierId },
+        select: { firstName: true, lastName: true },
+      });
+      const cashierName = cashierUser
+        ? `${cashierUser.firstName} ${cashierUser.lastName}`.trim()
+        : null;
+
       const sale = await tx.sale.create({
         data: {
           tenantId,
@@ -437,6 +445,7 @@ export class SalesPosService {
           terminalId: dto.terminalId,
           cashSessionId: dto.cashSessionId,
           cashierId,
+          cashierName,
           subtotal: subtotalBeforeTax,
           discountAmount: saleDiscount,
           discountReason: dto.discountReason?.trim() || null,
