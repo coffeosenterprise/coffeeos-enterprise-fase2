@@ -16,6 +16,7 @@ import type { AccessTokenPayload } from '../../common/auth/jwt.types';
 import { CashManagementService } from './cash-management.service';
 import {
   CloseCashSessionDto,
+  CreateCashMovementDto,
   OpenCashSessionDto,
 } from './cash-management.dto';
 
@@ -53,5 +54,19 @@ export class CashManagementController {
     @Body() dto: CloseCashSessionDto,
   ) {
     return this.cashService.close(req.user.sub, sessionId, dto);
+  }
+
+  @Get(':sessionId/movements')
+  movements(@Param('sessionId') sessionId: string) {
+    return this.cashService.listMovements(sessionId);
+  }
+
+  @Post(':sessionId/movements')
+  addMovement(
+    @Req() req: Request & { user: AccessTokenPayload },
+    @Param('sessionId') sessionId: string,
+    @Body() dto: CreateCashMovementDto,
+  ) {
+    return this.cashService.addMovement(req.user.sub, sessionId, dto);
   }
 }

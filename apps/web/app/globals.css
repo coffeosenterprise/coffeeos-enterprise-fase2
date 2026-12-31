@@ -1700,3 +1700,22 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
   gap: 8px;
   margin-top: 10px;
 }
+
+/* ── FASE 7: Desglose de Caja Chica ──────────────────────────────────── */
+.cash-breakdown-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 10px 0;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--cream);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.cash-breakdown-list > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}

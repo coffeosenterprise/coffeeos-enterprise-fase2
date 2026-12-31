@@ -106,6 +106,14 @@ interface Category {
   color: string;
   products: Product[];
 }
+interface CashMovement {
+  id: string;
+  type: 'in' | 'out';
+  amount: string;
+  reason: string;
+  actorName?: string | null;
+  createdAt: string;
+}
 interface CashSession {
   id: string;
   openingAmount: string;
@@ -114,6 +122,11 @@ interface CashSession {
   branch: Branch;
   terminal: Terminal;
   cashierName?: string | null;
+  cashInTotal?: string;
+  cashOutTotal?: string;
+  cashSalesTotal?: string;
+  expectedCashNow?: string;
+  movements?: CashMovement[];
 }
 interface ClosedCashSession extends CashSession {
   closedAt: string;
@@ -295,6 +308,8 @@ interface CloseSummary {
   cashSalesTotal: string;
   cardSalesTotal: string;
   transferSalesTotal: string;
+  cashInTotal?: string;
+  cashOutTotal?: string;
   lowStock: Stock[];
 }
 
@@ -679,6 +694,12 @@ export default function CoffeeOSApp() {
   const [quickRestockStock, setQuickRestockStock] = useState<Stock | null>(null);
   const [quickRestockAmount, setQuickRestockAmount] = useState('');
   const [quickRestockCost, setQuickRestockCost] = useState('');
+  const [mermaStock, setMermaStock] = useState<Stock | null>(null);
+  const [mermaQuantity, setMermaQuantity] = useState('');
+  const [mermaReason, setMermaReason] = useState('Caducidad');
+  const [cashMovementType, setCashMovementType] = useState<'out' | 'in'>('out');
+  const [cashMovementAmount, setCashMovementAmount] = useState('');
+  const [cashMovementReason, setCashMovementReason] = useState('');
   const [setupTab, setSetupTab] = useState<'ticket' | 'branches' | 'appearance' | 'ingredients' | 'employees'>('ticket');
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [roles, setRoles] = useState<RoleOption[]>([]);
@@ -2386,7 +2407,55 @@ export default function CoffeeOSApp() {
       });
       setCloseSummary(summary);
       setCashSession(null);
+      await loadCashHistory();
     }, 'Día finalizado y caja cerrada.');
+  }
+
+  function submitCashMovement(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!cashSession) return;
+    const amount = Number(cashMovementAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setNotice({ type: 'error', text: 'Ingresa un monto válido mayor a 0.' });
+      return;
+    }
+    void run(async () => {
+      await apiRequest(`/cash/${cashSession.id}/movements`, {
+        method: 'POST',
+        body: JSON.stringify({
+          type: cashMovementType,
+          amount,
+          reason: cashMovementReason.trim() || (cashMovementType === 'out' ? 'Retiro de caja chica' : 'Ingreso a caja'),
+        }),
+      });
+      setCashMovementAmount('');
+      setCashMovementReason('');
+      await loadCash();
+    }, cashMovementType === 'out' ? 'Retiro / gasto registrado en caja.' : 'Entrada de efectivo registrada en caja.');
+  }
+
+  function submitMerma(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!mermaStock) return;
+    const qty = Math.abs(Number(mermaQuantity));
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setNotice({ type: 'error', text: 'Ingresa una cantidad válida mayor a 0.' });
+      return;
+    }
+    void run(async () => {
+      await apiRequest(`/inventory/stocks/${mermaStock.id}/movements`, {
+        method: 'POST',
+        body: JSON.stringify({
+          type: 'merma',
+          quantity: -qty,
+          reason: mermaReason.trim() || 'Merma / Caducidad',
+        }),
+      });
+      setMermaStock(null);
+      setMermaQuantity('');
+      setMermaReason('Caducidad');
+      await Promise.all([loadStocks(), loadInventoryMovements()]);
+    }, 'Merma registrada y descontada del inventario.');
   }
 
   if (!ready) return <main className="coffee-loading">CoffeeOS</main>;
@@ -3568,6 +3637,21 @@ export default function CoffeeOSApp() {
                     </button>
                     <button
                       type="button"
+                      className="table-quick-chip"
+                      style={{ padding: '8px 12px', borderColor: '#ef4444', color: '#ef4444' }}
+                      onClick={() => {
+                        if (stocks.length > 0) {
+                          setMermaStock(stocks[0]);
+                          setMermaQuantity('');
+                          setMermaReason('Caducidad');
+                        }
+                      }}
+                      disabled={stocks.length === 0}
+                    >
+                      ⚠️ Registrar Merma
+                    </button>
+                    <button
+                      type="button"
                       className="coffee-link"
                       onClick={() => {
                         setView('setup');
@@ -4295,10 +4379,119 @@ export default function CoffeeOSApp() {
                   <button className="coffee-primary" disabled={busy}>Abrir caja y comenzar</button>
                 </form>
               ) : (
-                <div className="cash-columns">
-                  <div className="panel cash-status-card"><small>TURNO ACTUAL</small><h3>{cashSession.terminal.name}</h3><strong>{money(cashSession.openingAmount)}</strong><p>Fondo inicial · abierta {new Date(cashSession.openedAt).toLocaleString('es-MX')}</p><button className="coffee-primary compact" onClick={() => setView('pos')}>Ir a vender</button></div>
-                  <form className="panel coffee-form" onSubmit={closeCash}><h3>Finalizar día</h3><p>Cuenta todo el efectivo físico antes de cerrar.</p><label>Efectivo contado<input name="countedCash" type="number" min="0" step="0.01" required /></label><button className="danger-button" disabled={busy}>Cerrar caja y ver resumen</button></form>
-                </div>
+                <>
+                  <div className="cash-columns">
+                    <div className="panel cash-status-card">
+                      <small>TURNO ACTUAL · {cashSession.terminal.name}</small>
+                      <h3>Efectivo esperado en caja</h3>
+                      <strong>{money(cashSession.expectedCashNow ?? cashSession.openingAmount)}</strong>
+                      <div className="cash-breakdown-list">
+                        <div><span>Fondo inicial</span><b>{money(cashSession.openingAmount)}</b></div>
+                        <div><span>(+) Ventas efectivo</span><b>{money(cashSession.cashSalesTotal ?? 0)}</b></div>
+                        <div><span>(+) Entradas caja chica</span><b style={{ color: 'var(--green)' }}>+{money(cashSession.cashInTotal ?? 0)}</b></div>
+                        <div><span>(−) Retiros / Gastos</span><b style={{ color: 'var(--danger)' }}>−{money(cashSession.cashOutTotal ?? 0)}</b></div>
+                      </div>
+                      <p>Abierta {new Date(cashSession.openedAt).toLocaleString('es-MX')}</p>
+                      <button className="coffee-primary compact" onClick={() => setView('pos')}>Ir a vender</button>
+                    </div>
+
+                    <form className="panel coffee-form" onSubmit={submitCashMovement}>
+                      <small>CAJA CHICA</small>
+                      <h3>Entradas y Retiros de Efectivo</h3>
+                      <p>Registra gastos (hielo, leche, proveedor) o ingresos de cambio para que tu Corte Z cuadre exacto.</p>
+                      <div className="table-quick-chips">
+                        <button
+                          type="button"
+                          className={`table-quick-chip${cashMovementType === 'out' ? ' selected' : ''}`}
+                          onClick={() => setCashMovementType('out')}
+                        >
+                          ➖ Retiro / Gasto
+                        </button>
+                        <button
+                          type="button"
+                          className={`table-quick-chip${cashMovementType === 'in' ? ' selected' : ''}`}
+                          onClick={() => setCashMovementType('in')}
+                        >
+                          ➕ Entrada de Efectivo
+                        </button>
+                      </div>
+                      <div className="form-row">
+                        <label>
+                          Monto ($)
+                          <input
+                            type="number"
+                            min="0.01"
+                            step="0.01"
+                            value={cashMovementAmount}
+                            onChange={(e) => setCashMovementAmount(e.target.value)}
+                            placeholder="$0.00"
+                            required
+                          />
+                        </label>
+                        <label>
+                          Motivo *
+                          <input
+                            type="text"
+                            minLength={2}
+                            maxLength={200}
+                            value={cashMovementReason}
+                            onChange={(e) => setCashMovementReason(e.target.value)}
+                            placeholder={cashMovementType === 'out' ? 'Ej. Compra de hielo, proveedor...' : 'Ej. Cambio en caja...'}
+                            required
+                          />
+                        </label>
+                      </div>
+                      <div className="table-quick-chips">
+                        {(cashMovementType === 'out'
+                          ? ['Compra de hielo', 'Compra de leche', 'Pago a proveedor', 'Insumos urgentes']
+                          : ['Fondo extra / cambio', 'Devolución de gasto']
+                        ).map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            className="table-quick-chip"
+                            onClick={() => setCashMovementReason(preset)}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                      <button className="coffee-primary" disabled={busy}>
+                        {cashMovementType === 'out' ? '➖ Registrar Retiro / Gasto' : '➕ Registrar Entrada'}
+                      </button>
+                    </form>
+
+                    <form className="panel coffee-form" onSubmit={closeCash}>
+                      <small>CIERRE DE TURNO</small>
+                      <h3>Finalizar día</h3>
+                      <p>Cuenta todo el efectivo físico antes de cerrar.</p>
+                      <label>Efectivo contado<input name="countedCash" type="number" min="0" step="0.01" required /></label>
+                      <button className="danger-button" disabled={busy}>Cerrar caja y ver resumen</button>
+                    </form>
+                  </div>
+
+                  {cashSession.movements && cashSession.movements.length > 0 && (
+                    <div className="panel table-panel">
+                      <div className="panel-title">
+                        <h3>Movimientos de Caja Chica del turno</h3>
+                        <span>{cashSession.movements.length} movimiento(s)</span>
+                      </div>
+                      <div className="recent-sales-list">
+                        {cashSession.movements.map((mov) => (
+                          <article className="recent-sale" key={mov.id}>
+                            <div>
+                              <strong>{mov.type === 'out' ? '➖ Retiro / Gasto' : '➕ Entrada'} · {mov.reason}</strong>
+                              <small>{new Date(mov.createdAt).toLocaleString('es-MX')} · {mov.actorName || 'Cajero'}</small>
+                            </div>
+                            <b className={mov.type === 'out' ? 'negative' : ''} style={{ color: mov.type === 'in' ? 'var(--green)' : undefined }}>
+                              {mov.type === 'out' ? `−${money(mov.amount)}` : `+${money(mov.amount)}`}
+                            </b>
+                          </article>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
               {closeSummary && (
                 <div className="panel close-summary">
@@ -4320,6 +4513,8 @@ export default function CoffeeOSApp() {
                           countedCash: closeSummary.countedCash,
                           difference: closeSummary.difference,
                           salesTotal: closeSummary.salesTotal,
+                          cashInTotal: closeSummary.cashInTotal ?? '0',
+                          cashOutTotal: closeSummary.cashOutTotal ?? '0',
                           saleCount: closeSummary.saleCount,
                         })
                       }
@@ -4333,6 +4528,8 @@ export default function CoffeeOSApp() {
                     <span><small>Efectivo</small><b>{money(closeSummary.cashSalesTotal)}</b></span>
                     <span><small>Tarjeta</small><b>{money(closeSummary.cardSalesTotal)}</b></span>
                     <span><small>Transferencia</small><b>{money(closeSummary.transferSalesTotal)}</b></span>
+                    <span><small>(+) Entradas caja chica</small><b>+{money(closeSummary.cashInTotal ?? 0)}</b></span>
+                    <span><small>(−) Retiros / Gastos</small><b className="negative">−{money(closeSummary.cashOutTotal ?? 0)}</b></span>
                     <span><small>Efectivo esperado</small><b>{money(closeSummary.expectedCash)}</b></span>
                     <span><small>Diferencia</small><b className={Number(closeSummary.difference) < 0 ? 'negative' : ''}>{money(closeSummary.difference)}</b></span>
                   </div>
@@ -5345,6 +5542,12 @@ export default function CoffeeOSApp() {
               <hr />
               <div className="ticket-line"><span>Ventas realizadas</span><b>{printCorteZ.saleCount ?? 0}</b></div>
               <div className="ticket-line"><span>Total de ventas</span><b>{money(printCorteZ.salesTotal ?? 0)}</b></div>
+              {Number(printCorteZ.cashInTotal ?? 0) > 0 && (
+                <div className="ticket-line"><span>(+) Entradas caja chica</span><b>+{money(printCorteZ.cashInTotal ?? 0)}</b></div>
+              )}
+              {Number(printCorteZ.cashOutTotal ?? 0) > 0 && (
+                <div className="ticket-line"><span>(−) Retiros / Gastos</span><b>−{money(printCorteZ.cashOutTotal ?? 0)}</b></div>
+              )}
               <div className="ticket-line"><span>Efectivo esperado</span><b>{money(printCorteZ.expectedCash ?? 0)}</b></div>
               <div className="ticket-line"><span>Efectivo contado</span><b>{money(printCorteZ.countedCash ?? 0)}</b></div>
               <div className="ticket-total" style={{ background: Number(printCorteZ.difference ?? 0) < 0 ? '#fee2e2' : '#dcfce7' }}>
@@ -5657,6 +5860,82 @@ export default function CoffeeOSApp() {
                   {k}
                 </button>
               ))}
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ── MODAL: REGISTRAR MERMA ──────────────────────────── */}
+      {mermaStock && (
+        <div className="modal-backdrop">
+          <form className="modifier-modal coffee-form" style={{ maxWidth: '460px' }} onSubmit={submitMerma}>
+            <button type="button" className="modal-close" onClick={() => setMermaStock(null)}>×</button>
+            <small>CONTROL DE MERMAS</small>
+            <h2>Registrar baja / pérdida de insumo</h2>
+            <p>Descuenta existencias echadas a perder o caducadas sin revolverlas con ventas.</p>
+            <label>
+              Insumo
+              <select
+                value={mermaStock.id}
+                onChange={(e) => {
+                  const found = stocks.find((s) => s.id === e.target.value);
+                  if (found) setMermaStock(found);
+                }}
+              >
+                {stocks.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.ingredient.name} (Stock: {Number(s.quantity)} {s.ingredient.unit})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="form-row">
+              <label>
+                Cantidad perdida ({mermaStock.ingredient.unit}) *
+                <input
+                  type="number"
+                  min="0.001"
+                  step="any"
+                  value={mermaQuantity}
+                  onChange={(e) => setMermaQuantity(e.target.value)}
+                  placeholder="Ej. 0.5"
+                  required
+                />
+              </label>
+              <label>
+                Costo estimado de merma
+                <input
+                  type="text"
+                  readOnly
+                  value={money((Number(mermaQuantity) || 0) * Number(mermaStock.averageUnitCost || 0))}
+                />
+              </label>
+            </div>
+            <div>
+              <small style={{ display: 'block', marginBottom: '6px', color: 'var(--muted)' }}>Motivo de la merma:</small>
+              <div className="table-quick-chips" style={{ marginBottom: '8px' }}>
+                {['Caducidad', 'Error de preparación', 'Derrame / Dañado', 'Calidad / Mal estado'].map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    className={`table-quick-chip${mermaReason === r ? ' selected' : ''}`}
+                    onClick={() => setMermaReason(r)}
+                  >
+                    {r}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                value={mermaReason}
+                onChange={(e) => setMermaReason(e.target.value)}
+                placeholder="Motivo..."
+                required
+              />
+            </div>
+            <div style={{ display: 'flex', gap: '10px', marginTop: '14px' }}>
+              <button type="button" className="coffee-link" onClick={() => setMermaStock(null)}>Cancelar</button>
+              <button type="submit" className="danger-button" disabled={busy}>⚠️ Registrar Merma</button>
             </div>
           </form>
         </div>
