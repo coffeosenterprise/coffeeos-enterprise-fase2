@@ -60,14 +60,42 @@ export class CreateSaleDto {
   @Type(() => SaleItemDto)
   items!: SaleItemDto[];
 
-  @IsIn(['cash', 'card', 'transfer'])
-  paymentMethod!: 'cash' | 'card' | 'transfer';
+  @IsIn(['cash', 'card', 'transfer', 'mixed'])
+  paymentMethod!: 'cash' | 'card' | 'transfer' | 'mixed';
 
   @Type(() => Number)
   @IsNumber()
   @Min(0)
   @Max(1_000_000_000)
   cashReceived!: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000)
+  tipAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000)
+  cashAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000)
+  cardAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000)
+  transferAmount?: number;
 
   @IsOptional()
   @IsIn(['percent', 'amount'])
@@ -184,14 +212,48 @@ export class ChargeOrderDto {
   @IsUUID()
   cashSessionId!: string;
 
-  @IsIn(['cash', 'card', 'transfer'])
-  paymentMethod!: 'cash' | 'card' | 'transfer';
+  @IsIn(['cash', 'card', 'transfer', 'mixed'])
+  paymentMethod!: 'cash' | 'card' | 'transfer' | 'mixed';
 
   @Type(() => Number)
   @IsNumber()
   @Min(0)
   @Max(1_000_000_000)
   cashReceived!: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000)
+  tipAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000)
+  cashAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000)
+  cardAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000)
+  transferAmount?: number;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID('4', { each: true })
+  splitItemIds?: string[];
 
   @IsOptional()
   @IsIn(['percent', 'amount'])

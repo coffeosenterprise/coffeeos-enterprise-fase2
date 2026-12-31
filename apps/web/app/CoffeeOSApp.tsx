@@ -125,6 +125,7 @@ interface CashSession {
   cashInTotal?: string;
   cashOutTotal?: string;
   cashSalesTotal?: string;
+  tipsTotal?: string;
   expectedCashNow?: string;
   movements?: CashMovement[];
 }
@@ -153,9 +154,13 @@ interface Receipt {
   taxRate?: string;
   taxAmount?: string;
   taxIncluded?: boolean;
+  tipAmount?: string;
+  cashAmount?: string;
+  cardAmount?: string;
+  transferAmount?: string;
   cashReceived: string;
   changeAmount: string;
-  paymentMethod: 'cash' | 'card' | 'transfer';
+  paymentMethod: 'cash' | 'card' | 'transfer' | 'mixed';
   createdAt: string;
   branch: Branch;
   terminal: Terminal;
@@ -310,6 +315,7 @@ interface CloseSummary {
   transferSalesTotal: string;
   cashInTotal?: string;
   cashOutTotal?: string;
+  tipsTotal?: string;
   lowStock: Stock[];
 }
 
@@ -366,12 +372,14 @@ function money(value: number | string) {
   }).format(Number(value || 0));
 }
 
-function paymentLabel(method: 'cash' | 'card' | 'transfer') {
+function paymentLabel(method: 'cash' | 'card' | 'transfer' | 'mixed') {
   return method === 'cash'
     ? 'Efectivo'
     : method === 'card'
       ? 'Tarjeta'
-      : 'Transferencia';
+      : method === 'mixed'
+        ? 'Pago Mixto'
+        : 'Transferencia';
 }
 
 function Icon({ children }: { children: React.ReactNode }) {
@@ -629,7 +637,15 @@ export default function CoffeeOSApp() {
   const [selectedOptions, setSelectedOptions] = useState<string[]>([]);
   const [selectedQuantity, setSelectedQuantity] = useState(1);
   const [cashReceived, setCashReceived] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card' | 'transfer'>('cash');
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card' | 'transfer' | 'mixed'>('cash');
+  const [tipPercent, setTipPercent] = useState<'0' | '10' | '15' | '20' | 'custom'>('0');
+  const [customTip, setCustomTip] = useState('');
+  const [mixedCash, setMixedCash] = useState('');
+  const [mixedCard, setMixedCard] = useState('');
+  const [mixedTransfer, setMixedTransfer] = useState('');
+  const [splitPeople, setSplitPeople] = useState(1);
+  const [splitOrderTarget, setSplitOrderTarget] = useState<Order | null>(null);
+  const [splitSelectedIds, setSplitSelectedIds] = useState<string[]>([]);
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [closeSummary, setCloseSummary] = useState<CloseSummary | null>(null);
@@ -2145,7 +2161,11 @@ export default function CoffeeOSApp() {
   }
 
   const cartItemsSubtotal = orderToCharge
-    ? Number(orderToCharge.total)
+    ? splitSelectedIds.length > 0 && splitOrderTarget?.id === orderToCharge.id
+      ? orderToCharge.items
+          .filter((item) => splitSelectedIds.includes(item.id))
+          .reduce((sum, item) => sum + Number(item.subtotal), 0)
+      : Number(orderToCharge.total)
     : cart.reduce((sum, line) => {
         if (line.isCourtesy) return sum;
         const extras = line.options.reduce((optionSum, option) => optionSum + Number(option.priceDelta), 0);
@@ -2179,6 +2199,28 @@ export default function CoffeeOSApp() {
       ? Number((cartSubtotalBeforeTax + cartTaxAmount).toFixed(2))
       : cartNetAfterDiscount;
 
+  const paymentTipAmount =
+    tipPercent === '0'
+      ? 0
+      : tipPercent === 'custom'
+        ? Math.max(0, Number(customTip) || 0)
+        : Number(((cartTotal * Number(tipPercent)) / 100).toFixed(2));
+  const paymentGrandTotal = Number((cartTotal + paymentTipAmount).toFixed(2));
+  const mixedSum =
+    (Math.max(0, Number(mixedCash) || 0)) +
+    (Math.max(0, Number(mixedCard) || 0)) +
+    (Math.max(0, Number(mixedTransfer) || 0));
+
+  function resetPaymentModalState() {
+    setPaymentMethod('cash');
+    setCashReceived('');
+    setTipPercent('0');
+    setCustomTip('');
+    setMixedCash('');
+    setMixedCard('');
+    setMixedTransfer('');
+    setSplitPeople(1);
+  }
 
   function beginPayment() {
     if (!cashSession) {
@@ -2186,8 +2228,7 @@ export default function CoffeeOSApp() {
       setView('cash');
       return;
     }
-    setPaymentMethod('cash');
-    setCashReceived('');
+    resetPaymentModalState();
     setPaymentOpen(true);
   }
 
@@ -2197,10 +2238,26 @@ export default function CoffeeOSApp() {
       setView('cash');
       return;
     }
+    const splitIdsToSend =
+      orderToCharge &&
+      splitSelectedIds.length > 0 &&
+      splitOrderTarget?.id === orderToCharge.id
+        ? splitSelectedIds
+        : undefined;
+    const cashPart = paymentMethod === 'mixed' ? Math.max(0, Number(mixedCash) || 0) : 0;
+    const cardPart = paymentMethod === 'mixed' ? Math.max(0, Number(mixedCard) || 0) : 0;
+    const transferPart = paymentMethod === 'mixed' ? Math.max(0, Number(mixedTransfer) || 0) : 0;
+    const cashReceivedPayload =
+      paymentMethod === 'cash'
+        ? Number(cashReceived)
+        : paymentMethod === 'mixed'
+          ? (Number(cashReceived) > 0 ? Number(cashReceived) : cashPart)
+          : 0;
+
     void run(async () => {
       let sale: Receipt;
       if (orderToCharge) {
-        // Cobrar comanda existente
+        // Cobrar comanda existente (completa o dividida)
         const charged = await apiRequest<Receipt | { sale: Receipt }>(
           `/sales/orders/${orderToCharge.id}/charge`,
           {
@@ -2209,7 +2266,12 @@ export default function CoffeeOSApp() {
               terminalId: terminalId || undefined,
               cashSessionId: cashSession.id,
               paymentMethod,
-              cashReceived: paymentMethod === 'cash' ? Number(cashReceived) : 0,
+              cashReceived: cashReceivedPayload,
+              tipAmount: paymentTipAmount,
+              ...(paymentMethod === 'mixed'
+                ? { cashAmount: cashPart, cardAmount: cardPart, transferAmount: transferPart }
+                : {}),
+              ...(splitIdsToSend ? { splitItemIds: splitIdsToSend } : {}),
               discountType: cartDiscountAmount > 0 ? discountType : undefined,
               discountValue: cartDiscountAmount > 0 ? numericDiscountInput : undefined,
               discountReason: discountReason.trim() || undefined,
@@ -2220,6 +2282,8 @@ export default function CoffeeOSApp() {
         );
         sale = 'sale' in charged ? charged.sale : charged;
         setOrderToCharge(null);
+        setSplitOrderTarget(null);
+        setSplitSelectedIds([]);
         setActiveOrder(null);
         await loadOrders();
       } else {
@@ -2231,7 +2295,11 @@ export default function CoffeeOSApp() {
             terminalId,
             cashSessionId: cashSession.id,
             paymentMethod,
-            cashReceived: paymentMethod === 'cash' ? Number(cashReceived) : 0,
+            cashReceived: cashReceivedPayload,
+            tipAmount: paymentTipAmount,
+            ...(paymentMethod === 'mixed'
+              ? { cashAmount: cashPart, cardAmount: cardPart, transferAmount: transferPart }
+              : {}),
             discountType: cartDiscountAmount > 0 ? discountType : undefined,
             discountValue: cartDiscountAmount > 0 ? numericDiscountInput : undefined,
             discountReason: discountReason.trim() || undefined,
@@ -2251,8 +2319,7 @@ export default function CoffeeOSApp() {
       setCart([]);
       setDiscountValue('');
       setDiscountReason('');
-      setCashReceived('');
-      setPaymentMethod('cash');
+      resetPaymentModalState();
       await loadStocks();
       await loadSales();
       await loadCash();
@@ -2359,10 +2426,21 @@ export default function CoffeeOSApp() {
       setView('cash');
       return;
     }
+    setSplitOrderTarget(null);
+    setSplitSelectedIds([]);
     setOrderToCharge(order);
-    setPaymentMethod('cash');
-    setCashReceived('');
+    resetPaymentModalState();
     setPaymentOpen(true);
+  }
+
+  function handleBeginSplitOrder(order: Order) {
+    if (!cashSession) {
+      setNotice({ type: 'error', text: 'Primero abre la caja de esta terminal.' });
+      setView('cash');
+      return;
+    }
+    setSplitOrderTarget(order);
+    setSplitSelectedIds([]);
   }
 
   function handleCancelOrder(order: Order) {
@@ -4390,6 +4468,7 @@ export default function CoffeeOSApp() {
                         <div><span>(+) Ventas efectivo</span><b>{money(cashSession.cashSalesTotal ?? 0)}</b></div>
                         <div><span>(+) Entradas caja chica</span><b style={{ color: 'var(--green)' }}>+{money(cashSession.cashInTotal ?? 0)}</b></div>
                         <div><span>(−) Retiros / Gastos</span><b style={{ color: 'var(--danger)' }}>−{money(cashSession.cashOutTotal ?? 0)}</b></div>
+                        <div><span>Propinas del turno</span><b>{money(cashSession.tipsTotal ?? 0)}</b></div>
                       </div>
                       <p>Abierta {new Date(cashSession.openedAt).toLocaleString('es-MX')}</p>
                       <button className="coffee-primary compact" onClick={() => setView('pos')}>Ir a vender</button>
@@ -4513,6 +4592,7 @@ export default function CoffeeOSApp() {
                           countedCash: closeSummary.countedCash,
                           difference: closeSummary.difference,
                           salesTotal: closeSummary.salesTotal,
+                          tipsTotal: closeSummary.tipsTotal ?? '0',
                           cashInTotal: closeSummary.cashInTotal ?? '0',
                           cashOutTotal: closeSummary.cashOutTotal ?? '0',
                           saleCount: closeSummary.saleCount,
@@ -4528,6 +4608,7 @@ export default function CoffeeOSApp() {
                     <span><small>Efectivo</small><b>{money(closeSummary.cashSalesTotal)}</b></span>
                     <span><small>Tarjeta</small><b>{money(closeSummary.cardSalesTotal)}</b></span>
                     <span><small>Transferencia</small><b>{money(closeSummary.transferSalesTotal)}</b></span>
+                    <span><small>Propinas</small><b>{money(closeSummary.tipsTotal ?? 0)}</b></span>
                     <span><small>(+) Entradas caja chica</small><b>+{money(closeSummary.cashInTotal ?? 0)}</b></span>
                     <span><small>(−) Retiros / Gastos</small><b className="negative">−{money(closeSummary.cashOutTotal ?? 0)}</b></span>
                     <span><small>Efectivo esperado</small><b>{money(closeSummary.expectedCash)}</b></span>
@@ -4861,6 +4942,15 @@ export default function CoffeeOSApp() {
                             >
                               💳 Cobrar
                             </button>
+                            {order.items.length > 1 && (
+                              <button
+                                type="button"
+                                className="order-btn-print"
+                                onClick={() => handleBeginSplitOrder(order)}
+                              >
+                                ✂️ Dividir
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="order-btn-cancel"
@@ -5309,20 +5399,85 @@ export default function CoffeeOSApp() {
 
       {paymentOpen && (
         <div className="modal-backdrop">
-          <div className="modifier-modal payment-modal">
+          <div className="modifier-modal payment-modal" style={{ maxWidth: '500px' }}>
             <button className="modal-close" disabled={busy} onClick={() => { setPaymentOpen(false); setOrderToCharge(null); }}>×</button>
-            <small>{orderToCharge ? `COBRAR COMANDA — ${orderToCharge.tableName}` : 'FINALIZAR VENTA'}</small>
-            <h2>Pagar {money(cartTotal)}</h2>
+            <small>
+              {orderToCharge
+                ? splitSelectedIds.length > 0 && splitOrderTarget?.id === orderToCharge.id
+                  ? `COBRAR PARTE DE MESA — ${orderToCharge.tableName}`
+                  : `COBRAR COMANDA — ${orderToCharge.tableName}`
+                : 'FINALIZAR VENTA'}
+            </small>
+            <h2>Pagar {money(paymentGrandTotal)}</h2>
             {orderToCharge && <p>Mesa: <strong>{orderToCharge.tableName}</strong> · Folio #{orderToCharge.folio}</p>}
-            {!orderToCharge && <p>Selecciona cómo pagará el cliente.</p>}
+            {!orderToCharge && <p>Selecciona propina, división o método de pago.</p>}
+
+            <div className="payment-extras-grid">
+              <div>
+                <small style={{ display: 'block', marginBottom: '4px', color: 'var(--muted)' }}>Propina (opcional):</small>
+                <div className="table-quick-chips">
+                  {[
+                    ['0', 'Sin propina'],
+                    ['10', '10%'],
+                    ['15', '15%'],
+                    ['20', '20%'],
+                    ['custom', 'Otra $'],
+                  ].map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`table-quick-chip${tipPercent === val ? ' selected' : ''}`}
+                      onClick={() => setTipPercent(val as '0' | '10' | '15' | '20' | 'custom')}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                {tipPercent === 'custom' && (
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={customTip}
+                    onChange={(e) => setCustomTip(e.target.value)}
+                    placeholder="Monto de propina ($)"
+                    style={{ marginTop: '6px', width: '100%', padding: '7px 10px', borderRadius: '8px', border: '1px solid var(--line)', background: 'var(--paper)', color: 'var(--ink)' }}
+                  />
+                )}
+              </div>
+
+              <div>
+                <small style={{ display: 'block', marginBottom: '4px', color: 'var(--muted)' }}>Dividir cuenta entre personas:</small>
+                <div className="table-quick-chips" style={{ alignItems: 'center' }}>
+                  {[1, 2, 3, 4].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className={`table-quick-chip${splitPeople === n ? ' selected' : ''}`}
+                      onClick={() => setSplitPeople(n)}
+                    >
+                      {n === 1 ? 'Completa' : `÷ ${n}`}
+                    </button>
+                  ))}
+                  {splitPeople > 1 && (
+                    <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--green)', marginLeft: '6px' }}>
+                      {money(paymentGrandTotal / splitPeople)} c/u
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
             <fieldset className="payment-methods">
               <legend>Método de pago</legend>
               <div>
                 <label><input type="radio" name="paymentMethod" checked={paymentMethod === 'cash'} onChange={() => setPaymentMethod('cash')} /> Efectivo</label>
                 <label><input type="radio" name="paymentMethod" checked={paymentMethod === 'card'} onChange={() => setPaymentMethod('card')} /> Tarjeta</label>
                 <label><input type="radio" name="paymentMethod" checked={paymentMethod === 'transfer'} onChange={() => setPaymentMethod('transfer')} /> Transferencia</label>
+                <label><input type="radio" name="paymentMethod" checked={paymentMethod === 'mixed'} onChange={() => setPaymentMethod('mixed')} /> 🔀 Mixto</label>
               </div>
             </fieldset>
+
             {paymentMethod === 'cash' && (
               <>
                 <label className="cash-input">
@@ -5331,14 +5486,51 @@ export default function CoffeeOSApp() {
                 </label>
                 <div className="change-preview">
                   <span>Cambio</span>
-                  <b>{money(Math.max(0, Number(cashReceived || 0) - cartTotal))}</b>
+                  <b>{money(Math.max(0, Number(cashReceived || 0) - paymentGrandTotal))}</b>
                 </div>
               </>
             )}
+
+            {paymentMethod === 'mixed' && (
+              <div className="mixed-payment-box">
+                <div className="form-row" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
+                  <label>
+                    Efectivo ($)
+                    <input type="number" min="0" step="0.01" value={mixedCash} onChange={(e) => setMixedCash(e.target.value)} placeholder="0.00" />
+                  </label>
+                  <label>
+                    Tarjeta ($)
+                    <input type="number" min="0" step="0.01" value={mixedCard} onChange={(e) => setMixedCard(e.target.value)} placeholder="0.00" />
+                  </label>
+                  <label>
+                    Transf. ($)
+                    <input type="number" min="0" step="0.01" value={mixedTransfer} onChange={(e) => setMixedTransfer(e.target.value)} placeholder="0.00" />
+                  </label>
+                </div>
+                <div className="change-preview">
+                  <span>{mixedSum < paymentGrandTotal ? 'Falta por cubrir' : 'Cubierto / Cambio'}</span>
+                  <b style={{ color: mixedSum < paymentGrandTotal ? 'var(--danger)' : 'var(--green)' }}>
+                    {mixedSum < paymentGrandTotal
+                      ? money(paymentGrandTotal - mixedSum)
+                      : `✓ ${money(mixedSum - paymentGrandTotal)}`}
+                  </b>
+                </div>
+              </div>
+            )}
+
             <div className="payment-actions">
               <button type="button" className="coffee-link" disabled={busy} onClick={() => { setPaymentOpen(false); setOrderToCharge(null); }}>Cancelar</button>
-              <button type="button" className="coffee-primary" disabled={busy || (paymentMethod === 'cash' && Number(cashReceived) < cartTotal)} onClick={charge}>
-                {busy ? 'Procesando…' : 'Confirmar pago'}
+              <button
+                type="button"
+                className="coffee-primary"
+                disabled={
+                  busy ||
+                  (paymentMethod === 'cash' && Number(cashReceived) < paymentGrandTotal) ||
+                  (paymentMethod === 'mixed' && mixedSum < paymentGrandTotal)
+                }
+                onClick={charge}
+              >
+                {busy ? 'Procesando…' : `Confirmar (${money(paymentGrandTotal)})`}
               </button>
             </div>
           </div>
@@ -5432,7 +5624,20 @@ export default function CoffeeOSApp() {
                     </>
                   );
                 })()}
+                {Number(receipt.tipAmount ?? 0) > 0 && (
+                  <>
+                    <div className="ticket-line"><span>Propina</span><b>{money(receipt.tipAmount!)}</b></div>
+                    <div className="ticket-line"><span><b>Total con propina</b></span><b>{money(Number(receipt.total) + Number(receipt.tipAmount))}</b></div>
+                  </>
+                )}
                 <div className="ticket-line"><span>Método de pago</span><b>{paymentLabel(receipt.paymentMethod)}</b></div>
+                {receipt.paymentMethod === 'mixed' && (
+                  <>
+                    {Number(receipt.cashAmount ?? 0) > 0 && <div className="ticket-line ticket-meta-small"><span>· Efectivo</span><b>{money(receipt.cashAmount!)}</b></div>}
+                    {Number(receipt.cardAmount ?? 0) > 0 && <div className="ticket-line ticket-meta-small"><span>· Tarjeta</span><b>{money(receipt.cardAmount!)}</b></div>}
+                    {Number(receipt.transferAmount ?? 0) > 0 && <div className="ticket-line ticket-meta-small"><span>· Transferencia</span><b>{money(receipt.transferAmount!)}</b></div>}
+                  </>
+                )}
                 {receipt.paymentMethod === 'cash' && (
                   <>
                     <div className="ticket-line"><span>Efectivo recibido</span><b>{money(receipt.cashReceived)}</b></div>
@@ -5542,6 +5747,9 @@ export default function CoffeeOSApp() {
               <hr />
               <div className="ticket-line"><span>Ventas realizadas</span><b>{printCorteZ.saleCount ?? 0}</b></div>
               <div className="ticket-line"><span>Total de ventas</span><b>{money(printCorteZ.salesTotal ?? 0)}</b></div>
+              {Number(printCorteZ.tipsTotal ?? 0) > 0 && (
+                <div className="ticket-line"><span>Propinas del turno</span><b>{money(printCorteZ.tipsTotal ?? 0)}</b></div>
+              )}
               {Number(printCorteZ.cashInTotal ?? 0) > 0 && (
                 <div className="ticket-line"><span>(+) Entradas caja chica</span><b>+{money(printCorteZ.cashInTotal ?? 0)}</b></div>
               )}
@@ -5862,6 +6070,64 @@ export default function CoffeeOSApp() {
               ))}
             </div>
           </form>
+        </div>
+      )}
+
+      {/* ── MODAL: DIVIDIR CUENTA POR PRODUCTOS ─────────────── */}
+      {splitOrderTarget && !paymentOpen && (
+        <div className="modal-backdrop">
+          <div className="modifier-modal coffee-form" style={{ maxWidth: '480px' }}>
+            <button type="button" className="modal-close" onClick={() => { setSplitOrderTarget(null); setSplitSelectedIds([]); }}>×</button>
+            <small>DIVIDIR CUENTA · {splitOrderTarget.tableName}</small>
+            <h2>Selecciona los productos a cobrar</h2>
+            <p>Los productos seleccionados se cobrarán ahora y los demás seguirán abiertos en la mesa.</p>
+            <div className="report-list" style={{ margin: '10px 0 14px', maxHeight: '260px', overflowY: 'auto' }}>
+              {splitOrderTarget.items.map((item) => {
+                const selected = splitSelectedIds.includes(item.id);
+                return (
+                  <article
+                    key={item.id}
+                    style={{ cursor: 'pointer', borderLeft: selected ? '3px solid var(--green)' : undefined }}
+                    onClick={() =>
+                      setSplitSelectedIds((ids) =>
+                        ids.includes(item.id) ? ids.filter((id) => id !== item.id) : [...ids, item.id],
+                      )
+                    }
+                  >
+                    <div>
+                      <strong>{item.quantity} × {item.productName}</strong>
+                      <small>{item.modifiers.map((m) => m.name).join(', ') || 'Sin extras'}</small>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <b>{money(item.subtotal)}</b>
+                      <span className={`table-quick-chip${selected ? ' selected' : ''}`}>
+                        {selected ? '✓' : 'Elegir'}
+                      </span>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+            <div style={{ display: 'flex', gap: '10px' }}>
+              <button type="button" className="coffee-link" onClick={() => { setSplitOrderTarget(null); setSplitSelectedIds([]); }}>Cancelar</button>
+              <button
+                type="button"
+                className="coffee-primary"
+                disabled={splitSelectedIds.length === 0}
+                onClick={() => {
+                  setOrderToCharge(splitOrderTarget);
+                  resetPaymentModalState();
+                  setPaymentOpen(true);
+                }}
+              >
+                💳 Cobrar seleccionados ({money(
+                  splitOrderTarget.items
+                    .filter((i) => splitSelectedIds.includes(i.id))
+                    .reduce((s, i) => s + Number(i.subtotal), 0),
+                )})
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

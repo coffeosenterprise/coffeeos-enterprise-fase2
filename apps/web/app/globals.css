@@ -1719,3 +1719,19 @@ input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-sh
   justify-content: space-between;
   align-items: center;
 }
+
+/* ── FASE 8: Pagos Mixtos, Propinas y División de Cuentas ────────────── */
+.payment-extras-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.mixed-payment-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--cream);
+  border: 1px solid var(--line);
+  margin-bottom: 8px;
+}

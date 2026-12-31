@@ -28,26 +28,40 @@ export class CashManagementService {
         },
       });
       if (!session) return null;
-      const cashTotals = await tx.sale.aggregate({
-        where: {
-          cashSessionId: session.id,
-          status: 'completed',
-          paymentMethod: 'cash',
+      const completedSales = await tx.sale.findMany({
+        where: { cashSessionId: session.id, status: 'completed' },
+        select: {
+          total: true,
+          tipAmount: true,
+          paymentMethod: true,
+          cashAmount: true,
+          cardAmount: true,
+          transferAmount: true,
         },
-        _sum: { total: true },
       });
+      let cashSalesTotal = 0;
+      let tipsTotal = 0;
+      for (const s of completedSales) {
+        tipsTotal += Number(s.tipAmount ?? 0);
+        const splitSum = Number(s.cashAmount ?? 0) + Number(s.cardAmount ?? 0) + Number(s.transferAmount ?? 0);
+        if (splitSum > 0) {
+          cashSalesTotal += Number(s.cashAmount ?? 0);
+        } else if (s.paymentMethod === 'cash') {
+          cashSalesTotal += Number(s.total ?? 0);
+        }
+      }
       const cashInTotal = session.movements
         .filter((m) => m.type === 'in')
         .reduce((s, m) => s + Number(m.amount), 0);
       const cashOutTotal = session.movements
         .filter((m) => m.type === 'out')
         .reduce((s, m) => s + Number(m.amount), 0);
-      const cashSalesTotal = Number(cashTotals._sum.total ?? 0);
       return {
         ...session,
         cashInTotal: cashInTotal.toFixed(2),
         cashOutTotal: cashOutTotal.toFixed(2),
         cashSalesTotal: cashSalesTotal.toFixed(2),
+        tipsTotal: tipsTotal.toFixed(2),
         expectedCashNow: (
           Number(session.openingAmount) +
           cashSalesTotal +
@@ -155,29 +169,38 @@ export class CashManagementService {
       });
       if (!session) throw new NotFoundException('Caja abierta no encontrada');
 
-      const totals = await tx.sale.aggregate({
+      const completedSales = await tx.sale.findMany({
         where: { cashSessionId: session.id, status: 'completed' },
-        _sum: { total: true },
-        _count: { id: true },
-      });
-      const cashTotals = await tx.sale.aggregate({
-        where: {
-          cashSessionId: session.id,
-          status: 'completed',
-          paymentMethod: 'cash',
+        select: {
+          total: true,
+          tipAmount: true,
+          paymentMethod: true,
+          cashAmount: true,
+          cardAmount: true,
+          transferAmount: true,
         },
-        _sum: { total: true },
       });
-      const paymentTotals = await tx.sale.groupBy({
-        by: ['paymentMethod'],
-        where: { cashSessionId: session.id, status: 'completed' },
-        _sum: { total: true },
-      });
-      const paymentAmount = (method: string) =>
-        Number(
-          paymentTotals.find((item) => item.paymentMethod === method)?._sum
-            .total ?? 0,
-        ).toFixed(2);
+      let salesTotal = 0;
+      let cashSalesTotal = 0;
+      let cardSalesTotal = 0;
+      let transferSalesTotal = 0;
+      let tipsTotal = 0;
+      for (const s of completedSales) {
+        salesTotal += Number(s.total ?? 0);
+        tipsTotal += Number(s.tipAmount ?? 0);
+        const csh = Number(s.cashAmount ?? 0);
+        const crd = Number(s.cardAmount ?? 0);
+        const trn = Number(s.transferAmount ?? 0);
+        if (csh + crd + trn > 0) {
+          cashSalesTotal += csh;
+          cardSalesTotal += crd;
+          transferSalesTotal += trn;
+        } else {
+          if (s.paymentMethod === 'cash') cashSalesTotal += Number(s.total ?? 0);
+          if (s.paymentMethod === 'card') cardSalesTotal += Number(s.total ?? 0);
+          if (s.paymentMethod === 'transfer') transferSalesTotal += Number(s.total ?? 0);
+        }
+      }
       const [cashInAgg, cashOutAgg] = await Promise.all([
         tx.cashMovement.aggregate({
           where: { cashSessionId: session.id, type: 'in' },
@@ -190,8 +213,6 @@ export class CashManagementService {
       ]);
       const cashInTotal = Number(cashInAgg._sum.amount ?? 0);
       const cashOutTotal = Number(cashOutAgg._sum.amount ?? 0);
-      const salesTotal = Number(totals._sum.total ?? 0);
-      const cashSalesTotal = Number(cashTotals._sum.total ?? 0);
       const expectedCash =
         Number(session.openingAmount) +
         cashSalesTotal +
@@ -212,9 +233,10 @@ export class CashManagementService {
           countedCash: dto.countedCash,
           difference,
           salesTotal,
+          tipsTotal,
           cashInTotal,
           cashOutTotal,
-          saleCount: totals._count.id,
+          saleCount: completedSales.length,
         },
         include: { branch: true, terminal: true, movements: true },
       });
@@ -229,9 +251,10 @@ export class CashManagementService {
       return {
         ...closed,
         lowStock,
-        cashSalesTotal: paymentAmount('cash'),
-        cardSalesTotal: paymentAmount('card'),
-        transferSalesTotal: paymentAmount('transfer'),
+        tipsTotal: tipsTotal.toFixed(2),
+        cashSalesTotal: cashSalesTotal.toFixed(2),
+        cardSalesTotal: cardSalesTotal.toFixed(2),
+        transferSalesTotal: transferSalesTotal.toFixed(2),
       };
     });
   }

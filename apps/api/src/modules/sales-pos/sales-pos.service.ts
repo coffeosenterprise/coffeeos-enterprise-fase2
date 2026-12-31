@@ -252,13 +252,46 @@ export class SalesPosService {
         }
       }
 
-      const cashReceived = new Prisma.Decimal(
-        dto.paymentMethod === 'cash' ? dto.cashReceived : 0,
-      );
-      if (dto.paymentMethod === 'cash' && cashReceived.lessThan(total)) {
-        throw new BadRequestException(
-          `Efectivo insuficiente. Total: $${total.toFixed(2)}`,
-        );
+      const tipAmount = new Prisma.Decimal(Math.max(0, dto.tipAmount ?? 0)).toDecimalPlaces(2);
+      const totalWithTip = total.plus(tipAmount);
+      let cashAmount = new Prisma.Decimal(0);
+      let cardAmount = new Prisma.Decimal(0);
+      let transferAmount = new Prisma.Decimal(0);
+      let cashReceived = new Prisma.Decimal(0);
+      let changeAmount = new Prisma.Decimal(0);
+
+      if (dto.paymentMethod === 'mixed') {
+        cashAmount = new Prisma.Decimal(Math.max(0, dto.cashAmount ?? 0)).toDecimalPlaces(2);
+        cardAmount = new Prisma.Decimal(Math.max(0, dto.cardAmount ?? 0)).toDecimalPlaces(2);
+        transferAmount = new Prisma.Decimal(Math.max(0, dto.transferAmount ?? 0)).toDecimalPlaces(2);
+        const mixedSum = cashAmount.plus(cardAmount).plus(transferAmount);
+        if (mixedSum.lessThan(totalWithTip)) {
+          throw new BadRequestException(
+            `Pago mixto incompleto. Falta cubrir $${totalWithTip.minus(mixedSum).toFixed(2)}`,
+          );
+        }
+        cashReceived = dto.cashReceived > 0 ? new Prisma.Decimal(dto.cashReceived) : cashAmount;
+        if (cashReceived.lessThan(cashAmount)) {
+          throw new BadRequestException(
+            `Efectivo recibido insuficiente para la parte en efectivo ($${cashAmount.toFixed(2)})`,
+          );
+        }
+        changeAmount = cashReceived.minus(cashAmount);
+      } else {
+        if (dto.paymentMethod === 'cash') {
+          cashAmount = totalWithTip;
+          cashReceived = new Prisma.Decimal(dto.cashReceived);
+          if (cashReceived.lessThan(totalWithTip)) {
+            throw new BadRequestException(
+              `Efectivo insuficiente. Total: $${totalWithTip.toFixed(2)}`,
+            );
+          }
+          changeAmount = cashReceived.minus(totalWithTip);
+        } else if (dto.paymentMethod === 'card') {
+          cardAmount = totalWithTip;
+        } else if (dto.paymentMethod === 'transfer') {
+          transferAmount = totalWithTip;
+        }
       }
 
       // Collect all direct ingredient IDs needed for recipes & modifiers
@@ -453,14 +486,15 @@ export class SalesPosService {
           taxAmount,
           taxIncluded,
           total,
+          tipAmount,
+          cashAmount,
+          cardAmount,
+          transferAmount,
           costTotal,
           grossProfit,
           grossMargin,
           cashReceived,
-          changeAmount:
-            dto.paymentMethod === 'cash'
-              ? cashReceived.minus(total)
-              : new Prisma.Decimal(0),
+          changeAmount,
           paymentMethod: dto.paymentMethod,
         },
       });
@@ -810,7 +844,20 @@ export class SalesPosService {
       throw new BadRequestException('La comanda no tiene productos para cobrar');
     }
 
-    const saleItems = order.items.map((item) => ({
+    const splitSet =
+      dto.splitItemIds && dto.splitItemIds.length > 0
+        ? new Set(dto.splitItemIds)
+        : null;
+    const itemsToCharge = splitSet
+      ? order.items.filter((item) => splitSet.has(item.id))
+      : order.items;
+    if (itemsToCharge.length === 0) {
+      throw new BadRequestException('Selecciona al menos un producto válido para dividir la cuenta');
+    }
+    const isPartialSplit =
+      splitSet !== null && itemsToCharge.length < order.items.length;
+
+    const saleItems = itemsToCharge.map((item) => ({
       productId: item.productId,
       quantity: item.quantity,
       isCourtesy: item.isCourtesy,
@@ -844,18 +891,42 @@ export class SalesPosService {
       discountReason: dto.discountReason,
       taxRate: dto.taxRate,
       taxIncluded: dto.taxIncluded,
+      tipAmount: dto.tipAmount,
+      cashAmount: dto.cashAmount,
+      cardAmount: dto.cardAmount,
+      transferAmount: dto.transferAmount,
     });
 
-    await this.prisma.withTenantContext((tx) =>
-      tx.order.update({
-        where: { id: orderId },
-        data: {
-          status: 'closed',
-          closedAt: new Date(),
-          saleId: sale.id,
-        },
-      }),
-    );
+    if (isPartialSplit) {
+      const remainingItems = order.items.filter((item) => !splitSet!.has(item.id));
+      const newSubtotal = remainingItems.reduce(
+        (acc, item) => acc.plus(item.subtotal),
+        new Prisma.Decimal(0),
+      );
+      await this.prisma.withTenantContext(async (tx) => {
+        await tx.orderItem.deleteMany({
+          where: { id: { in: itemsToCharge.map((i) => i.id) } },
+        });
+        await tx.order.update({
+          where: { id: orderId },
+          data: {
+            subtotal: newSubtotal,
+            total: newSubtotal,
+          },
+        });
+      });
+    } else {
+      await this.prisma.withTenantContext((tx) =>
+        tx.order.update({
+          where: { id: orderId },
+          data: {
+            status: 'closed',
+            closedAt: new Date(),
+            saleId: sale.id,
+          },
+        }),
+      );
+    }
 
     return sale;
   }
